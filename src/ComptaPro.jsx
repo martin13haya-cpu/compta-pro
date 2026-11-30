@@ -14641,6 +14641,10 @@ function AchatsGroupesPage({ companies, companyId, toast, readOnly=false }) {
     if (!ed.lignes.length) return toast.error('Ajoutez au moins un producteur au groupe.')
     const conflit = ed.lignes.map(l => ({ l, g:groupeOuvertDe(l.fournisseur_id, ed.id) })).find(x => x.g)
     if (conflit) return toast.error(`${conflit.l.nom} est déjà dans le groupe ouvert ${conflit.g.numero}.`)
+    // Fonds intrant retenu (remboursement du Kit FRIA) : commune et CIP obligatoires.
+    const sansFiche = ed.lignes.filter(l => numFR(l.fonds_intrant) > 0).map(l => ({ l, f:d.fournisseurs.find(f => String(f.id) === String(l.fournisseur_id)) }))
+      .map(x => ({ ...x, manque:x.f ? manqueFicheFria(x.f) : ['de fiche producteur'] })).filter(x => x.manque.length)
+    if (sansFiche.length) return toast.error(`Récupération du FRIA bloquée — complétez la fiche (commune et n° CIP) de : ${sansFiche.map(x => `${x.l.nom} (${x.manque.join(', ')})`).join(' ; ')}.`)
     const trop = ed.lignes.find(l => numFR(l.fonds_intrant) > (l.fonds_dispo||0) + 0.5)
     if (trop && !confirm(`Le fonds intrant retenu à ${trop.nom} (${fcfaDoc(numFR(trop.fonds_intrant))}) dépasse ses avances non encore remboursées (${fcfaDoc(trop.fonds_dispo||0)}). Continuer ?`)) return
     setSaving(true)
@@ -15314,6 +15318,10 @@ const MODES_FRIA = [
   { value:'caisse', label:'🏦 Caisse' }, { value:'banque', label:'🏛️ Banque' }, { value:'mobile', label:'📱 Mobile Money' },
 ]
 const tiersBonFria = m => `Remboursement FRIA ${m.numero}`
+// Remboursement du Kit FRIA : le producteur doit avoir une commune et un n° CIP (NPI) sur sa
+// fiche, sinon le paddy entré en stock ne peut pas être rattaché à sa commune.
+const manqueFicheFria = f => [!String(f?.commune || '').trim() && 'la commune', !String(f?.cip || '').trim() && 'le n° CIP (NPI)'].filter(Boolean)
+const msgFicheFria = (nom, manque) => `Récupération du FRIA bloquée : la fiche de ${nom || 'ce producteur'} n'a pas ${manque.join(' ni ')}. Complétez sa fiche dans Référentiel › Fournisseurs, puis recommencez.`
 
 // Bordereau de réception Kit-FRIA (paddy livré par le producteur en remboursement de
 // son kit), au format du carnet papier : pré-rempli avec la fiche du producteur ; la
@@ -15427,6 +15435,8 @@ function EpargneFriaPage({ companies, companyId, toast, readOnly=false }) {
     if (!verifier()) return
     const s = sit(f)
     if (type === 'remboursement') {
+      const manque = manqueFicheFria(f)
+      if (manque.length) return toast.error(msgFicheFria(nomTiersTraca(f), manque))
       const prix = +f.prix_contrat || 0
       setForm({ type, f, s, date:today(), campagne:campSoc, quantite_kg: prix > 0 && s.reste > 0 ? String(Math.floor(s.reste / prix)) : '',
         prix_unitaire:String(prix || ''), observations:'', stock:false, article_id:d.articles.find(estArticlePaddy)?.id || '', reference:'' })
@@ -15462,6 +15472,8 @@ function EpargneFriaPage({ companies, companyId, toast, readOnly=false }) {
     let montant, q = 0, pu = 0
     if (!form.date) return toast.error('Saisissez la date.')
     if (type === 'remboursement') {
+      const manque = manqueFicheFria(f)
+      if (manque.length) return toast.error(msgFicheFria(nom, manque))
       q = numFR(form.quantite_kg); pu = numFR(form.prix_unitaire); montant = Math.round(q * pu)
       if (!(montant > 0)) return toast.error('Saisissez la quantité livrée et le prix au kg.')
       if (montant > s.reste + 0.5 && !confirm(`La valeur livrée (${fcfaDoc(montant)}) dépasse le Kit FRIA restant à rembourser (${fcfaDoc(s.reste)}). Continuer ?`)) return
