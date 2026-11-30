@@ -2423,6 +2423,17 @@ async function communesMouvementsMulti(mvts, prodOut = null) {
     const fids = [...new Set(mv.map(m => m.fournisseur_id))], frs = []
     for (let i = 0; i < fids.length; i += 150) { const { data } = await supabase.from('compta_fournisseurs').select('id,commune,type,nom,prenom,nom_societe,code_trace').in('id', fids.slice(i, i + 150)); frs.push(...(data || [])) }
     const nomF = f => f ? `${f.code_trace ? f.code_trace + ' ' : ''}${(f.type === 'morale' ? f.nom_societe : [f.nom, f.prenom].filter(Boolean).join(' ')) || ''}`.trim() : ''
+    // Fiche du producteur sans commune (souvent une fiche archivée / doublon) : commune de
+    // la fiche active de la même personne (même code ou même nom) dans la société.
+    const sansCom = frs.filter(f => !propre(f.commune))
+    if (sansCom.length) {
+      const { data:actifs } = await fetchAllRows(() => supabase.from('compta_fournisseurs').select('id,commune,nom,prenom,nom_societe,code_trace').eq('company_id', cid).eq('actif', true).not('commune', 'is', null).order('id'))
+      const cleN = f => toUpperNoAccent([f.nom, f.prenom, f.nom_societe].filter(Boolean).join(' ')).replace(/\s+/g, ' ').trim()
+      for (const f of sansCom) {
+        const j = (actifs || []).find(x => (f.code_trace && x.code_trace === f.code_trace) || (cleN(x) && cleN(x) === cleN(f)))
+        if (j) f.commune = j.commune
+      }
+    }
     for (const [ref, num] of Object.entries(fria)) {
       const m = mv.find(x => x.numero === num), f = m && frs.find(x => String(x.id) === String(m.fournisseur_id))
       if (propre(f?.commune)) res[`${cid}|${ref}`] = propre(f.commune)
