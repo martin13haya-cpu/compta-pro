@@ -2533,7 +2533,9 @@ function ConsolApercu({ open, onClose, selectedIds, allCompanies, colonnes, toas
         const comMvt = await communesMouvementsMulti(mvts || [])
         const parArtCom = {}   // article -> { commune: quantité nette }
         const recuArtCom = {}  // article -> { commune: entrées reçues sur la période }
+        const netArt = {}      // article -> solde de tous ses mouvements
         for (const m of mvts || []) {
+          netArt[m.article_id] = (netArt[m.article_id] || 0) + (m.type === 'entree' ? 1 : m.type === 'sortie' ? -1 : 0) * (+m.quantite || 0)
           if (m.type === 'entree' && (!du || m.date_mvt >= du) && (!au || m.date_mvt <= au)) {
             const cr = comMvt[`${m.company_id}|${m.reference}`] || nomSoc(m.company_id)
             const r = recuArtCom[m.article_id] || (recuArtCom[m.article_id] = {})
@@ -2546,19 +2548,24 @@ function ConsolApercu({ open, onClose, selectedIds, allCompanies, colonnes, toas
         const grp = {}
         const ajouter = (a, commune, s, premier) => {
           const k = `${commune}|${toUpperNoAccent(a.designation || '').trim()}|${String(a.unite || '').toLowerCase()}`
-          const g = grp[k] || (grp[k] = { commune, code:a.code, designation:a.designation, categorie:a.categorie, unite:a.unite, stock_actuel:0, stock_min:0, _val:0, _pv:0, _n:0, _recu:0 })
+          const g = grp[k] || (grp[k] = { commune, code:a.code, designation:a.designation, categorie:a.categorie, unite:a.unite, stock_actuel:0, stock_min:0, _val:0, _pv:0, _n:0, _recu:0, _sansCom:0, _ecart:0 })
           g.stock_actuel += s; g._val += s * (+a.prix_achat || 0)
           if (premier) { g.stock_min += +a.stock_min || 0; g._pv += +a.prix_vente || 0; g._n++ }
           if (g.code !== a.code && !String(g.code || '').split(' / ').includes(a.code)) g.code = [g.code, a.code].filter(Boolean).join(' / ')
         }
         for (const a of artsTous) {
-          const total = +a.stock_actuel || 0, parts = parArtCom[a.id] || {}
+          // Stock = solde des mouvements (comme « Mouvements de stock ») ; la fiche article
+          // n'est prise que pour un article sans aucun mouvement. Écart fiche / mouvements affiché à part.
+          const aMvts = a.id in netArt, fiche = +a.stock_actuel || 0
+          const total = aMvts ? netArt[a.id] : fiche, parts = parArtCom[a.id] || {}
           const defaut = nomSoc(a.company_id)
           let reparti = 0
           for (const [c, q] of Object.entries(parts)) { if (Math.abs(q) < 1e-9) continue; ajouter(a, c, q, c === defaut); reparti += q }
           const reste = Math.round((total - reparti) * 1000) / 1000
           // Stock non rattaché à une commune (stock initial, saisie manuelle…) : commune de la société.
           if (reste || !Object.keys(parts).length || !(defaut in parts)) ajouter(a, defaut, reste, true)
+          const gD = grp[`${defaut}|${toUpperNoAccent(a.designation || '').trim()}|${String(a.unite || '').toLowerCase()}`]
+          if (gD) { if (aMvts) gD._sansCom += reste; gD._ecart += Math.round((fiche - total) * 1000) / 1000 }
           for (const [c, q] of Object.entries(recuArtCom[a.id] || {})) {
             ajouter(a, c, 0, false)
             grp[`${c}|${toUpperNoAccent(a.designation || '').trim()}|${String(a.unite || '').toLowerCase()}`]._recu += q
@@ -2586,9 +2593,11 @@ function ConsolApercu({ open, onClose, selectedIds, allCompanies, colonnes, toas
           a._taux = a._attendu ? Math.round(a._recu / a._attendu * 1000) / 10 : null })
         const headers = [{ label:'Commune', w:12 }, ...colonnes.map(c => ({ label:c.key, r:['Stock actuel','Stock min','Prix achat','Prix vente','Valeur stock (FCFA)'].includes(c.key) })),
           { label:'Producteurs', w:7, r:true }, { label:`Qté attendue (kg) (× ${KG_ATTENDU_PRODUCTEUR})`, w:9, r:true },
-          { label:'Reçu sur la période (kg)', w:8, r:true }, { label:'% récupéré', w:7, r:true }]
+          { label:'Reçu sur la période (kg)', w:8, r:true }, { label:'% récupéré', w:7, r:true },
+          { label:'Dont mvts sans commune', w:8, r:true }, { label:'Écart fiche / mvts', w:8, r:true }]
         const rows = arts.map(a => [a.commune, ...colonnes.map(c => consolArticleVal(a, c.key)),
-          a._prod ?? '', a._attendu ?? '', a._attendu != null ? a._recu : '', a._taux == null ? '' : `${String(a._taux).replace('.', ',')} %`])
+          a._prod ?? '', a._attendu ?? '', a._attendu != null ? a._recu : '', a._taux == null ? '' : `${String(a._taux).replace('.', ',')} %`,
+          Math.round((a._sansCom || 0) * 1000) / 1000 || '', Math.round((a._ecart || 0) * 1000) / 1000 || ''])
         const cats = arts.map(a => a.categorie || '')
         const valeur = arts.reduce((s, a) => s + Math.round((+a.stock_actuel || 0) * (+a.prix_achat || 0)), 0)
         const alertes = arts.filter(a => (+a.stock_actuel || 0) <= (+a.stock_min || 0)).length
