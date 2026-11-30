@@ -2612,7 +2612,15 @@ function ConsolApercu({ open, onClose, selectedIds, allCompanies, colonnes, toas
         const cats = arts.map(a => a.categorie || '')
         const valeur = arts.reduce((s, a) => s + Math.round((+a.stock_actuel || 0) * (+a.prix_achat || 0)), 0)
         const alertes = arts.filter(a => (+a.stock_actuel || 0) <= (+a.stock_min || 0)).length
-        setRes({ doc, headers, rows, cats, arts })
+        // Bons dont les mouvements n'ont pas de commune (producteur sans commune…) : à identifier.
+        const parBon = {}
+        for (const m of mvts || []) {
+          if (!m.reference || comMvt[`${m.company_id}|${m.reference}`]) continue
+          const k = `${m.company_id}|${m.reference}`, x = parBon[k] ||= { soc:allCompanies.find(c => c.id === m.company_id)?.raison_sociale || '', ref:m.reference, q:0 }
+          x.q += (m.type === 'entree' ? 1 : m.type === 'sortie' ? -1 : 0) * (+m.quantite || 0)
+        }
+        const sansCommune = Object.values(parBon).filter(x => Math.abs(x.q) > 1e-9).sort((a, b) => a.soc.localeCompare(b.soc, 'fr') || a.ref.localeCompare(b.ref))
+        setRes({ doc, headers, rows, cats, arts, sansCommune })
       } else {
         const { data, error } = await fetchAllRows(() => {
           let r = supabase.from('compta_mouvements_stock').select('*,compta_articles(code,designation,unite,categorie)').in('company_id', selectedIds)
@@ -2714,6 +2722,10 @@ function ConsolApercu({ open, onClose, selectedIds, allCompanies, colonnes, toas
       </div>
       {res && <div style={{ display:'flex', gap:18, flexWrap:'wrap', fontSize:13, marginTop:10 }}>
         {totaux.map(x => <span key={x.label}><span style={{ color:'#64748b' }}>{x.label} : </span><strong>{x.value}</strong></span>)}
+      </div>}
+      {res?.sansCommune?.length > 0 && <div style={{ marginTop:10, padding:'8px 12px', background:'#fffbeb', border:'1px solid #fcd34d', borderRadius:8, fontSize:12.5, color:'#92400e' }}>
+        ⚠️ <strong>{res.sansCommune.length} bon(s) sans commune</strong> (comptés dans la commune de la société) — corrigez la commune du producteur, ou annulez le bon dans Stock › Bons d'entrée et de sortie :
+        <div style={{ marginTop:4, maxHeight:90, overflowY:'auto' }}>{res.sansCommune.map(x => <div key={x.soc + x.ref}>• <strong>{x.ref}</strong> — {x.soc} — {x.q > 0 ? '+' : ''}{nbFr(Math.round(x.q * 1000) / 1000)}</div>)}</div>
       </div>}
       <div style={{ display:'flex', gap:10, justifyContent:'flex-end', marginTop:14, flexWrap:'wrap' }}>
         <Btn variant="secondary" onClick={onClose}>Fermer</Btn>
@@ -15781,7 +15793,9 @@ function EpargneFriaPage({ companies, companyId, toast, readOnly=false }) {
                 <TR key={f.id}>
                   <TD bold>{nomTiersTraca(f)}<CodeTrace code={f.code_trace} /></TD><TD sm>{f.village||'—'}</TD>
                   <TD right>{nbFr(kitC)}</TD><TD right>{nbFr(s.kit)}</TD><TD right>{nbFr(s.finance)}</TD>
-                  <TD right>{nbFr(s.rembourse)}{s.rembourse > 0 && <div style={{ fontSize:10.5, color:'#94a3b8', whiteSpace:'nowrap' }}>{[s.rembGroupes > 0 && `groupe${s.groupes.length > 1 ? 's' : ''} ${s.groupes.join(', ')}`, s.rembIsole > 0 && 'hors groupe'].filter(Boolean).join(' + ')}</div>}</TD><TD right>{s.enCours > 0 ? nbFr(s.enCours) : '—'}</TD>
+                  <TD right>{nbFr(s.rembourse)}{s.rembourse > 0 && <div style={{ fontSize:10.5, color:'#94a3b8', whiteSpace:'nowrap' }}>{[s.rembGroupes > 0 && `groupe${s.groupes.length > 1 ? 's' : ''} ${s.groupes.join(', ')}`, s.rembIsole > 0 && 'hors groupe'].filter(Boolean).join(' + ')}</div>}
+                    {d.mvts.filter(m => String(m.fournisseur_id) === String(f.id) && m.type === 'remboursement').map(m => d.bons.find(b => b.tiers === tiersBonFria(m))).filter(Boolean)
+                      .map(b => <div key={b.numero} style={{ fontSize:10.5, color:'#1d4ed8', whiteSpace:'nowrap' }}>📦 {b.numero}</div>)}</TD><TD right>{s.enCours > 0 ? nbFr(s.enCours) : '—'}</TD>
                   <TD right>{s.reste > 0 ? <strong style={{ color:'#b45309' }}>{nbFr(s.reste)}</strong> : <span style={{ color:'#15803d' }}>Soldé ✔</span>}</TD>
                   <TD right><strong style={{ color:'#0f766e' }}>{nbFr(s.epargne)}</strong></TD>
                   <TD><ActionsMenu sm items={[
