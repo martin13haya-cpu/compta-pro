@@ -4967,6 +4967,7 @@ const CSV_COLONNES_IDENTITE = (ex1, ex2) => [
   ['prenom','Prénom(s)', ex1.prenom, ex2.prenom],
   ['nom_societe','Raison sociale', ex1.nom_societe, ex2.nom_societe],
   ['telephone','Téléphone', ex1.telephone, ex2.telephone],
+  ['departement','Département', ex1.departement ?? 'Atacora', ex2.departement ?? 'Atacora'],
   ['commune','Commune', ex1.commune, ex2.commune],
   ['arrondissement','Arrondissement', ex1.arrondissement, ex2.arrondissement],
   ['village','Village / quartier', ex1.village, ex2.village],
