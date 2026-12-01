@@ -2213,7 +2213,7 @@ const consolArticleVal = (a,c) => ({
 // Champs propres à chaque catégorie de fournisseurs (mêmes listes que les exports de la page
 // Fournisseurs) : une étuveuse, un intermédiaire ou un transporteur n'a ni bas-fonds, ni Kit FRIA, ni mentor.
 const CONSOL_COLS_CATEGORIE = {
-  etuveuse: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge','Tranche d'âge','Nationalité','Mentorés'],
+  etuveuse: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge',"Tranche d'âge",'Nationalité','Mentorés'],
   intermediaire: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Email','Adresse','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge','Nationalité'],
   transporteur: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Email','Adresse','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge','Nationalité'],
 }
