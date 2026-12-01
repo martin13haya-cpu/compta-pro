@@ -2126,7 +2126,7 @@ const consolAvVal = (it, type, field) => {
   return a ? (Number(a[field])||'') : ''
 }
 const CONSOL_TIERS_COLUMNS = (isFourn) => [
-  {key:'Type'},{key:'Nom'},
+  {key:'Type'},...(isFourn?[{key:'Code'}]:[]),{key:'Nom'},
   ...(isFourn?[{key:'Prénom'}]:[]),
   {key:'Téléphone'},{key:'Provenance'},
   ...(isFourn?[{key:'Coopérative'},{key:'N° Contrat'}]:[]),
@@ -2150,6 +2150,8 @@ const consolTiersVal = (it,c) => ({
   'Type': it.type==='morale'?'Société':'Physique',
   'Nom': it.type==='morale' ? (it.nom_societe||'') : (it.nom||''),
   'Prénom': it.prenom||'',
+  'Code': it.code_trace||'',
+  'Mentorés': it._nbMentores ?? '',
   'Téléphone': it.telephone||'',
   'Provenance': it.provenance||'',
   'Coopérative': it.cooperative_affiliee||'',
@@ -2208,6 +2210,13 @@ const consolArticleVal = (a,c) => ({
   'Statut': (a.stock_actuel||0)<=(a.stock_min||0) ? 'Alerte' : 'OK',
 }[c] ?? '')
 
+// Champs propres à chaque catégorie de fournisseurs (mêmes listes que les exports de la page
+// Fournisseurs) : une étuveuse, un intermédiaire ou un transporteur n'a ni bas-fonds, ni Kit FRIA, ni mentor.
+const CONSOL_COLS_CATEGORIE = {
+  etuveuse: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge','Tranche d'âge','Nationalité','Mentorés'],
+  intermediaire: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Email','Adresse','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge','Nationalité'],
+  transporteur: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Email','Adresse','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge','Nationalité'],
+}
 const CONSOL_TYPES = {
   fournisseurs: { label:'Fournisseurs',     table:'compta_fournisseurs', icon:'🚚', columns:CONSOL_TIERS_COLUMNS(true),  val:consolTiersVal },
   clients:      { label:'Clients',          table:'compta_clients',      icon:'👥', columns:CONSOL_TIERS_COLUMNS(false), val:consolTiersVal },
@@ -2766,7 +2775,8 @@ function ConsolidationPage({ toast }) {
   const libCatFrs = k => k ? (CATEGORIES_FOURNISSEUR.find(c => c[0]===k)?.[1] || k) : 'Tous les fournisseurs'
 
   const cfg = CONSOL_TYPES[dataType]
-  const allColumns = cfg.columns || []
+  const permisesCat = dataType==='fournisseurs' && CONSOL_COLS_CATEGORIE[catFrs]
+  const allColumns = permisesCat ? permisesCat.map(key => ({ key })) : (cfg.columns || []).filter(c => c.key!=='Mentorés')
   // L'ordre d'export suit l'ordre de selectedCols, pas l'ordre fixe de allColumns —
   // meme convention que TiersPage, pour permettre le reordonnancement via moveCol.
   const visibleColumns = (selectedCols===null ? allColumns.map(c=>c.key) : selectedCols)
@@ -2819,8 +2829,16 @@ function ConsolidationPage({ toast }) {
         const byF = {}
         av.forEach(a=>{ (byF[a.fournisseur_id]=byF[a.fournisseur_id]||[]).push(a) })
         rows = rows.map(r=>({ ...r, _avances: byF[r.id]||[] }))
+        if (catFrs==='etuveuse') {
+          const nb = {}
+          for (let i=0; i<ids.length; i+=CHUNK) {
+            const { data:ms } = await supabase.from('compta_etuveuses_mentores').select('fournisseur_id').in('fournisseur_id', ids.slice(i,i+CHUNK))
+            ;(ms||[]).forEach(m => { nb[m.fournisseur_id] = (nb[m.fournisseur_id]||0) + 1 })
+          }
+          rows = rows.map(r => ({ ...r, _nbMentores: nb[r.id]||0 }))
+        }
       }
-      const cols = ['Société', ...visibleColumns.map(c=>c.key)]
+      const cols = ['Société', ...visibleColumns.map(c => c.key==='N° CIP' && permisesCat ? 'NPI' : c.key)]
       const thead = cols.map(c=>`<th style="background:#eceff3;color:#1a1a1a;padding:6px 10px;white-space:nowrap">${c}</th>`).join('')
       const tbody = rows.map((it,i)=>{
         const cells = [it.compta_companies?.raison_sociale||'—', ...visibleColumns.map(c=>cfg.val(it,c.key))]
@@ -2873,7 +2891,7 @@ function ConsolidationPage({ toast }) {
       <Modal open={choixCatFrs} onClose={()=>setChoixCatFrs(false)} title="Quels fournisseurs consolider ?" size="sm">
         <div style={{display:'flex',flexDirection:'column',gap:8}}>
           {[...CATEGORIES_FOURNISSEUR.map(c => [c[0], c[1]]), ['', '📋 Tous les fournisseurs']].map(([k, lib]) => (
-            <button key={k||'tous'} onClick={()=>{ setCatFrs(k); setChoixCatFrs(false) }}
+            <button key={k||'tous'} onClick={()=>{ setCatFrs(k); setSelectedCols(null); setChoixCatFrs(false) }}
               style={{padding:'10px 14px',borderRadius:8,textAlign:'left',fontSize:14,fontWeight:600,cursor:'pointer',
                 border:'1.5px solid '+(catFrs===k?'#082818':'#e2e8f0'),background:catFrs===k?'#082818':'white',color:catFrs===k?'white':'#374151'}}>
               {lib}
