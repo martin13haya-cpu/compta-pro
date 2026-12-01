@@ -2746,6 +2746,8 @@ function ConsolidationPage({ toast }) {
   const [generating,    setGenerating]    = useState(false)
   const [lastResult,    setLastResult]    = useState(null)
   const [apercu,        setApercu]        = useState(false)
+  const [catFrs,        setCatFrs]        = useState('')     // catégorie de fournisseurs consolidée ('' = toutes)
+  const [choixCatFrs,   setChoixCatFrs]   = useState(false)  // fenêtre « Quels fournisseurs ? »
 
   useEffect(()=>{
     (async()=>{
@@ -2760,7 +2762,8 @@ function ConsolidationPage({ toast }) {
   },[])
 
   // Changer de type de données repart sur une sélection de colonnes neutre (toutes cochées)
-  const changeDataType = key => { setDataType(key); setSelectedCols(null) }
+  const changeDataType = key => { setDataType(key); setSelectedCols(null); if (key==='fournisseurs') setChoixCatFrs(true) }
+  const libCatFrs = k => k ? (CATEGORIES_FOURNISSEUR.find(c => c[0]===k)?.[1] || k) : 'Tous les fournisseurs'
 
   const cfg = CONSOL_TYPES[dataType]
   const allColumns = cfg.columns || []
@@ -2795,8 +2798,11 @@ function ConsolidationPage({ toast }) {
     if (visibleColumns.length===0){ toast.error('Sélectionnez au moins une colonne.'); return }
     setGenerating(true)
     try {
-      const { data, error } = await fetchAllRows(() => supabase.from(cfg.table).select('*,compta_companies(raison_sociale)')
-        .eq('actif',true).in('company_id', selectedIds))
+      const { data, error } = await fetchAllRows(() => {
+        let q = supabase.from(cfg.table).select('*,compta_companies(raison_sociale)').eq('actif',true).in('company_id', selectedIds)
+        if (dataType==='fournisseurs' && catFrs) q = q.eq('categorie', catFrs)
+        return q.order('id')
+      })
       if (error) { toast.error(error.message); return }
       let rows = data||[]
       if (dataType==='fournisseurs' && rows.length) {
@@ -2826,14 +2832,14 @@ function ConsolidationPage({ toast }) {
           th,td{border:1px solid #d1d5db;padding:5px 8px;font-size:10pt}
           h2{font-family:Arial;color:#082818}p{font-family:Arial;font-size:9pt;color:#555}
         </style></head><body>
-        <h2>Consolidation ${cfg.label}</h2>
+        <h2>Consolidation ${cfg.label}${dataType==='fournisseurs' ? ` — ${libCatFrs(catFrs)}` : ''}</h2>
         <p>${selectedIds.length} société(s) — ${rows.length} enregistrement(s) — Exporté le ${new Date().toLocaleDateString('fr-FR')}</p>
         <table><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>
         </body></html>`
       const blob = new Blob(['﻿'+html], {type:'application/vnd.ms-excel;charset=utf-8'})
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
-      a.href=url; a.download=`consolidation_${dataType}_${new Date().toISOString().slice(0,10)}.xls`; a.click()
+      a.href=url; a.download=`consolidation_${dataType}${dataType==='fournisseurs' && catFrs ? '_'+catFrs : ''}_${new Date().toISOString().slice(0,10)}.xls`; a.click()
       URL.revokeObjectURL(url)
       setLastResult({ total: rows.length, nbSocietes: selectedIds.length })
       toast.success(`Export généré : ${rows.length} ligne(s) sur ${selectedIds.length} société(s).`)
@@ -2856,7 +2862,25 @@ function ConsolidationPage({ toast }) {
             </button>
           ))}
         </div>
+        {dataType==='fournisseurs' && (
+          <div style={{marginTop:10,fontSize:13,color:'#334155',display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
+            Fournisseurs consolidés : <b>{libCatFrs(catFrs)}</b>
+            <button onClick={()=>setChoixCatFrs(true)} style={{fontSize:12,color:'#2563eb',background:'none',border:'none',cursor:'pointer',fontWeight:600}}>Changer</button>
+          </div>
+        )}
       </Card>
+
+      <Modal open={choixCatFrs} onClose={()=>setChoixCatFrs(false)} title="Quels fournisseurs consolider ?" size="sm">
+        <div style={{display:'flex',flexDirection:'column',gap:8}}>
+          {[...CATEGORIES_FOURNISSEUR.map(c => [c[0], c[1]]), ['', '📋 Tous les fournisseurs']].map(([k, lib]) => (
+            <button key={k||'tous'} onClick={()=>{ setCatFrs(k); setChoixCatFrs(false) }}
+              style={{padding:'10px 14px',borderRadius:8,textAlign:'left',fontSize:14,fontWeight:600,cursor:'pointer',
+                border:'1.5px solid '+(catFrs===k?'#082818':'#e2e8f0'),background:catFrs===k?'#082818':'white',color:catFrs===k?'white':'#374151'}}>
+              {lib}
+            </button>
+          ))}
+        </div>
+      </Modal>
 
       <Card style={{marginBottom:16,padding:'16px 20px'}}>
         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8,flexWrap:'wrap',gap:8}}>
