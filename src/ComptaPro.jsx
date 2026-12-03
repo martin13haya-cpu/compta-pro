@@ -2127,7 +2127,7 @@ const consolAvVal = (it, type, field) => {
 }
 const CONSOL_TIERS_COLUMNS = (isFourn) => [
   {key:'Type'},...(isFourn?[{key:'Code'}]:[]),{key:'Nom'},
-  ...(isFourn?[{key:'Prénom'}]:[]),
+  ...(isFourn?[{key:'Prénom'},{key:'Nombre de mentorés'}]:[]),
   {key:'Téléphone'},{key:'Provenance'},
   ...(isFourn?[{key:'Coopérative'},{key:'N° Contrat'}]:[]),
   {key:'N° IFU'},{key:'N° CIP'},{key:'Email'},{key:'Adresse'},{key:'Genre'},{key:'Handicap'},
@@ -2151,7 +2151,7 @@ const consolTiersVal = (it,c) => ({
   'Nom': it.type==='morale' ? (it.nom_societe||'') : (it.nom||''),
   'Prénom': it.prenom||'',
   'Code': it.code_trace||'',
-  'Mentorés': it._nbMentores ?? '',
+  'Nombre de mentorés': it._nbMentores ?? '',
   'Téléphone': it.telephone||'',
   'Provenance': it.provenance||'',
   'Coopérative': it.cooperative_affiliee||'',
@@ -2213,7 +2213,7 @@ const consolArticleVal = (a,c) => ({
 // Champs propres à chaque catégorie de fournisseurs (mêmes listes que les exports de la page
 // Fournisseurs) : une étuveuse, un intermédiaire ou un transporteur n'a ni bas-fonds, ni Kit FRIA, ni mentor.
 const CONSOL_COLS_CATEGORIE = {
-  etuveuse: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge',"Tranche d'âge",'Nationalité','Mentorés'],
+  etuveuse: ['Type','Code','Nom','Prénom','Nombre de mentorés','Téléphone','N° IFU','N° CIP','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge',"Tranche d'âge",'Nationalité'],
   intermediaire: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Email','Adresse','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge','Nationalité'],
   transporteur: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Email','Adresse','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge','Nationalité'],
 }
@@ -2776,7 +2776,10 @@ function ConsolidationPage({ toast }) {
 
   const cfg = CONSOL_TYPES[dataType]
   const permisesCat = dataType==='fournisseurs' && CONSOL_COLS_CATEGORIE[catFrs]
-  const allColumns = permisesCat ? permisesCat.map(key => ({ key })) : (cfg.columns || []).filter(c => c.key!=='Mentorés')
+  // « Nombre de mentorés » ne concerne que les étuveuses : visible pour la catégorie étuveuses
+  // ou « Tous les fournisseurs » (vide pour les autres catégories).
+  const allColumns = permisesCat ? permisesCat.map(key => ({ key }))
+    : (cfg.columns || []).filter(c => c.key!=='Nombre de mentorés' || (dataType==='fournisseurs' && !catFrs))
   // L'ordre d'export suit l'ordre de selectedCols, pas l'ordre fixe de allColumns —
   // meme convention que TiersPage, pour permettre le reordonnancement via moveCol.
   const visibleColumns = (selectedCols===null ? allColumns.map(c=>c.key) : selectedCols)
@@ -2829,13 +2832,14 @@ function ConsolidationPage({ toast }) {
         const byF = {}
         av.forEach(a=>{ (byF[a.fournisseur_id]=byF[a.fournisseur_id]||[]).push(a) })
         rows = rows.map(r=>({ ...r, _avances: byF[r.id]||[] }))
-        if (catFrs==='etuveuse') {
+        if (visibleColumns.some(c => c.key==='Nombre de mentorés')) {
+          const etv = rows.filter(r => r.categorie==='etuveuse').map(r => r.id)
           const nb = {}
-          for (let i=0; i<ids.length; i+=CHUNK) {
-            const { data:ms } = await supabase.from('compta_etuveuses_mentores').select('fournisseur_id').in('fournisseur_id', ids.slice(i,i+CHUNK))
+          for (let i=0; i<etv.length; i+=CHUNK) {
+            const { data:ms } = await supabase.from('compta_etuveuses_mentores').select('fournisseur_id').in('fournisseur_id', etv.slice(i,i+CHUNK))
             ;(ms||[]).forEach(m => { nb[m.fournisseur_id] = (nb[m.fournisseur_id]||0) + 1 })
           }
-          rows = rows.map(r => ({ ...r, _nbMentores: nb[r.id]||0 }))
+          rows = rows.map(r => ({ ...r, _nbMentores: r.categorie==='etuveuse' ? (nb[r.id]||0) : '' }))
         }
       }
       const cols = ['Société', ...visibleColumns.map(c => c.key==='N° CIP' && permisesCat ? 'NPI' : c.key)]
@@ -7151,7 +7155,7 @@ function TiersPage({ table, title, titleSingle, icon, companies, companyId, toas
         const { data } = await supabase.from('compta_etuveuses_mentores').select('fournisseur_id').in('fournisseur_id', ids.slice(i, i + 150))
         ;(data || []).forEach(m => { nb[m.fournisseur_id] = (nb[m.fournisseur_id] || 0) + 1 })
       }
-      cols = [...cols, { key:'__mentores', label:'Mentorés', w:6 }]
+      cols = [...cols, { key:'__mentores', label:'Nombre de mentorés', w:8 }]
       val = (it, k) => k === '__mentores' ? (nb[it.id] || 0) : tiersVal(it, k)
     }
     return { cols, val }
