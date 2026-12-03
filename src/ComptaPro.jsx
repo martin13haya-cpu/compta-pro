@@ -20286,7 +20286,7 @@ function PlanComptablePage({ companies, companyId, toast, readOnly=false }) {
         { tableTiers:'compta_clients',      lib:'Clients' },
       ]) {
         const { data:tiers } = await supabase.from(conf.tableTiers)
-          .select('id,type,nom,nom_societe,cip,ifu,numero_compte').eq('company_id', cid).eq('actif', true)
+          .select('*').eq('company_id', cid).eq('actif', true)
         const vus = new Map()
         for (const t of (tiers||[])) {
           const isMorale = t.type==='morale'
@@ -20301,7 +20301,9 @@ function PlanComptablePage({ companies, companyId, toast, readOnly=false }) {
             }
             continue
           }
-          const cle = (isMorale?'IFU:':'CIP:')+identifiant
+          // Même CIP dans deux catégories différentes (producteur ET étuveuse…) = même
+          // personne avec deux rôles : ce n'est pas un doublon.
+          const cle = (t.categorie||'')+'|'+(isMorale?'IFU:':'CIP:')+identifiant
           if (vus.has(cle)) doublons.push(`${conf.lib} : "${libelleCompte}" et "${vus.get(cle)}" partagent le même ${isMorale?'IFU':'CIP'}`)
           else vus.set(cle, libelleCompte)
         }
