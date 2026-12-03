@@ -5803,7 +5803,10 @@ function TiersPage({ table, title, titleSingle, icon, companies, companyId, toas
 
   // ── DÉTECTION & SUPPRESSION DES DOUBLONS (fournisseurs) ───────────────────
   // Deux fiches sont considérées comme doublons si elles partagent : le même
-  // nom/raison sociale + téléphone, OU le même IFU, OU le même CIP (non vides).
+  // nom/raison sociale + téléphone, OU le même IFU, OU le même CIP (non vides),
+  // DANS LA MÊME CATÉGORIE et la même société : une même personne peut légitimement
+  // avoir une fiche producteur ET une fiche étuveuse (ou intermédiaire…) — ce n'est
+  // pas un doublon.
   const normalizeStr = s => (s||'').toString().trim().toLowerCase()
     .normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\s+/g,' ')
   const normalizePhone = s => (s||'').toString().replace(/\D/g,'')
@@ -5816,10 +5819,11 @@ function TiersPage({ table, title, titleSingle, icon, companies, companyId, toas
 
     const byKey = {}
     items.forEach(it=>{
+      const p = (it.company_id||'')+'|'+(it.categorie||'')+'|'
       const nameKey = normalizeStr(displayName(it)) && normalizePhone(it.telephone)
-        ? 'nt|'+normalizeStr(displayName(it))+'|'+normalizePhone(it.telephone) : null
-      const ifuKey = it.ifu ? 'ifu|'+normalizeStr(it.ifu) : null
-      const cipKey = it.cip ? 'cip|'+normalizeStr(it.cip) : null
+        ? p+'nt|'+normalizeStr(displayName(it))+'|'+normalizePhone(it.telephone) : null
+      const ifuKey = it.ifu ? p+'ifu|'+normalizeStr(it.ifu) : null
+      const cipKey = it.cip ? p+'cip|'+normalizeStr(it.cip) : null
       ;[nameKey, ifuKey, cipKey].filter(Boolean).forEach(k=>{
         if (!(k in byKey)) byKey[k] = it.id
         else union(byKey[k], it.id)
