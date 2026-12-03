@@ -8029,6 +8029,22 @@ function StockPage({ companies, companyId, setPage, toast, readOnly=false, profi
     ;(mv || []).forEach(m => { const c = com[`${m.company_id}|${m.reference}`] || '__aucune__', x = sc[m.article_id] ||= {}
       x[c] = (x[c] || 0) + (m.type === 'entree' ? 1 : m.type === 'sortie' ? -1 : 0) * (+m.quantite || 0) })
     setStockCom(sc)
+    // Le stock d'un article qui a des mouvements = solde de ses mouvements (même calcul que
+    // l'écran « Mouvements »). Si la fiche article a dérivé (mouvement supprimé ou modifié
+    // sans mise à jour du compteur), on la recale en base pour que tous les écrans concordent.
+    const solde = id => sc[id] ? Math.round(Object.values(sc[id]).reduce((s, v) => s + v, 0) * 1000) / 1000 : null
+    const recales = []
+    const arts = (data || []).map(a => {
+      const s = solde(a.id)
+      if (s === null || Math.abs(s - (+a.stock_actuel || 0)) < 1e-6) return a
+      recales.push({ id:a.id, designation:a.designation, avant:+a.stock_actuel || 0, apres:s })
+      return { ...a, stock_actuel:s }
+    })
+    if (recales.length) {
+      setArticles(arts)
+      for (const r of recales) await supabase.from('compta_articles').update({ stock_actuel:r.apres }).eq('id', r.id)
+      toast.success(`Stock recalé sur les mouvements : ${recales.map(r => `${r.designation} ${r.avant.toLocaleString('fr-FR')} → ${r.apres.toLocaleString('fr-FR')}`).join(' ; ')}`)
+    }
     const actifs = new Set((data || []).map(a => String(a.id)))
     const manq = Object.keys(sc).filter(id => !actifs.has(String(id)) && Math.abs(Object.values(sc[id]).reduce((s, v) => s + v, 0)) > 1e-9)
     const arch = []
