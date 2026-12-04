@@ -5273,6 +5273,7 @@ function TiersPage({ table, title, titleSingle, icon, companies, companyId, toas
   const [filterCategorie, setFilterCategorie] = useState('') // catégorie (fournisseurs) ; 'aucune' = non classé
   const [filterGenre, setFilterGenre] = useState('') // Homme|Femme
   const [filterHandicap, setFilterHandicap] = useState('') // oui|non
+  const [filterCip, setFilterCip] = useState('') // avec|sans (CIP/NPI)
   const [filterCol, setFilterCol] = useState('') // filtre generique par colonne (entete de la liste)
   const [filterColValue, setFilterColValue] = useState('')
   const [sortBy, setSortBy] = useState('') // ''=plus récents | 'alpha' | 'contrat'
@@ -5490,6 +5491,7 @@ function TiersPage({ table, title, titleSingle, icon, companies, companyId, toas
     } else if (filterProv && it.provenance !== filterProv) return false
     if (filterGenre && it.genre !== filterGenre) return false
     if (filterHandicap && (filterHandicap==='oui') !== !!it.handicap) return false
+    if (filterCip && (filterCip==='avec') !== !!String(it.cip||'').replace(/\D/g,'')) return false
     // Filtre generique par colonne : reutilise tiersVal (meme mapping entete -> valeur
     // que les exports PDF/Excel) pour que "filtrer par colonne" corresponde exactement
     // a ce que l'utilisateur voit/exporte, quelle que soit la colonne choisie.
@@ -7332,6 +7334,14 @@ function TiersPage({ table, title, titleSingle, icon, companies, companyId, toas
               <option value='non'>Handicap : Non</option>
             </select>
           )}
+          {(table==='compta_clients'||table==='compta_fournisseurs') && (
+            <select value={filterCip} onChange={e=>setFilterCip(e.target.value)}
+              style={{padding:'8px 12px',borderRadius:8,border:'1px solid #d1d5db',fontSize:13,background:'white'}}>
+              <option value=''>CIP : tous</option>
+              <option value='avec'>Avec CIP</option>
+              <option value='sans'>Sans CIP</option>
+            </select>
+          )}
           {(table==='compta_clients'||table==='compta_fournisseurs') && allColumns.length>0 && (
             <>
               <select value={filterCol} onChange={e=>{ setFilterCol(e.target.value); if(!e.target.value) setFilterColValue('') }}
@@ -7347,8 +7357,8 @@ function TiersPage({ table, title, titleSingle, icon, companies, companyId, toas
               )}
             </>
           )}
-          {(search||filterType||filterProv||filterCommune||filterGenre||filterHandicap||filterCol) && (
-            <button onClick={()=>{setSearch('');setFilterCategorie('');setFilterType('');setFilterProv('');setFilterCommune('');setFilterGenre('');setFilterHandicap('');setFilterCol('');setFilterColValue('')}}
+          {(search||filterType||filterProv||filterCommune||filterGenre||filterHandicap||filterCip||filterCol) && (
+            <button onClick={()=>{setSearch('');setFilterCategorie('');setFilterType('');setFilterProv('');setFilterCommune('');setFilterGenre('');setFilterHandicap('');setFilterCip('');setFilterCol('');setFilterColValue('')}}
               style={{padding:'8px 12px',borderRadius:8,border:'1px solid #e2e8f0',fontSize:12,cursor:'pointer',background:'#f8fafc',color:'#64748b'}}>
               ✕ Réinitialiser
             </button>
