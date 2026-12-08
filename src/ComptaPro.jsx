@@ -3841,9 +3841,9 @@ function PilotagePage({ companies, companyId, setPage }) {
 
       <div style={{ display:'grid', gridTemplateColumns:isMobile ? '1fr' : 'repeat(2, minmax(0,1fr))', gap:16 }}>
         <PilBloc titre="Collecte par commune" icone="🌾" page="epargne_fria" setPage={setPage}>
-          <div style={{ fontSize:11.5, color:'#64748b', marginBottom:6 }}>Paddy reçu / attendu ({KG_ATTENDU_PRODUCTEUR} kg par producteur)</div>
+          <div style={{ fontSize:11.5, color:'#64748b', marginBottom:6 }}>Quantité de paddy reçue / attendue ({KG_ATTENDU_PRODUCTEUR} kg par producteur)</div>
           {lignesCommune.length ? lignesCommune.map(x => <PilBarre key={x.c} label={`${x.c} (${x.nb} prod.)`} valeur={x.pct || 0} max={100}
-            texte={pilTxtPct(x.pct)} titre={`${x.c} : ${fmtKg(x.kg)} reçus sur ${fmtKg(x.att)} attendus`} />) : <div style={{ fontSize:12.5, color:'#94a3b8' }}>Aucune collecte sur la période.</div>}
+            texte={`${fmtKg(Math.round(x.kg))} / ${fmtKg(x.att)} (${pilTxtPct(x.pct)})`} titre={`${x.c} : ${fmtKg(x.kg)} reçus sur ${fmtKg(x.att)} attendus`} />) : <div style={{ fontSize:12.5, color:'#94a3b8' }}>Aucune collecte sur la période.</div>}
         </PilBloc>
 
         <PilBloc titre="Kit FRIA" icone="🏦" page="epargne_fria" setPage={setPage}>
