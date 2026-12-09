@@ -2192,10 +2192,21 @@ const consolTiersVal = (it,c) => ({
   'Détail Kit FRIA': (Array.isArray(it._avances)?it._avances:[]).map(a=>`${a.type_avance}: ${Number(a.quantite_recue)||0} = ${Number(a.valeur_remboursement)||0}`).join(' | '),
 }[c] ?? '')
 
+const INV_COLS_ARTICLES = [
+  { key:'Producteurs', w:7 }, { key:'Qté attendue (kg)', w:9 }, { key:'Reçu sur la période (kg)', w:8 },
+  { key:'% récupéré', w:7 }, { key:'Dont mvts sans commune', w:8 }, { key:'Écart fiche / mvts', w:8 },
+]
+const invArticleVal = (a, k) => ({
+  'Producteurs': a._prod ?? '', 'Qté attendue (kg)': a._attendu ?? '', 'Reçu sur la période (kg)': a._attendu != null ? a._recu : '',
+  '% récupéré': a._taux == null ? '' : `${String(a._taux).replace('.', ',')} %`,
+  'Dont mvts sans commune': Math.round((a._sansCom || 0) * 1000) / 1000 || '', 'Écart fiche / mvts': Math.round((a._ecart || 0) * 1000) / 1000 || '',
+})[k]
 const CONSOL_ARTICLES_COLUMNS = [
   {key:'Code'},{key:'Désignation'},{key:'Catégorie'},{key:'Unité'},
   {key:'Stock actuel'},{key:'Stock min'},{key:'Prix achat'},{key:'Prix vente'},
   {key:'Valeur stock (FCFA)'},{key:'Statut'},
+  // Colonnes calculées de l'inventaire consolidé (aperçu) seulement, pas de l'export classique.
+  ...INV_COLS_ARTICLES.map(c => ({ ...c, inv:true })),
 ]
 const consolArticleVal = (a,c) => ({
   'Code': a.code||'',
@@ -2611,13 +2622,11 @@ function ConsolApercu({ open, onClose, selectedIds, allCompanies, colonnes, toas
           a._recu = Math.round((a._recu || 0) * 1000) / 1000
           a._prod = nbProd[a.commune] || 0; a._attendu = a._prod * KG_ATTENDU_PRODUCTEUR
           a._taux = a._attendu ? Math.round(a._recu / a._attendu * 1000) / 10 : null })
-        const headers = [{ label:'Commune', w:12 }, ...colonnes.map(c => ({ label:c.key, r:['Stock actuel','Stock min','Prix achat','Prix vente','Valeur stock (FCFA)'].includes(c.key) })),
-          { label:'Producteurs', w:7, r:true }, { label:`Qté attendue (kg) (× ${KG_ATTENDU_PRODUCTEUR})`, w:9, r:true },
-          { label:'Reçu sur la période (kg)', w:8, r:true }, { label:'% récupéré', w:7, r:true },
-          { label:'Dont mvts sans commune', w:8, r:true }, { label:'Écart fiche / mvts', w:8, r:true }]
-        const rows = arts.map(a => [a.commune, ...colonnes.map(c => consolArticleVal(a, c.key)),
-          a._prod ?? '', a._attendu ?? '', a._attendu != null ? a._recu : '', a._taux == null ? '' : `${String(a._taux).replace('.', ',')} %`,
-          Math.round((a._sansCom || 0) * 1000) / 1000 || '', Math.round((a._ecart || 0) * 1000) / 1000 || ''])
+        // Colonnes dans l'ordre et la sélection choisis (y compris les colonnes calculées).
+        const headers = [{ label:'Commune', w:12 }, ...colonnes.map(c => c.inv
+          ? { label:c.key === 'Qté attendue (kg)' ? `Qté attendue (kg) (× ${KG_ATTENDU_PRODUCTEUR})` : c.key, w:c.w, r:true }
+          : { label:c.key, r:['Stock actuel','Stock min','Prix achat','Prix vente','Valeur stock (FCFA)'].includes(c.key) })]
+        const rows = arts.map(a => [a.commune, ...colonnes.map(c => c.inv ? invArticleVal(a, c.key) : consolArticleVal(a, c.key))])
         const cats = arts.map(a => a.categorie || '')
         const valeur = arts.reduce((s, a) => s + Math.round((+a.stock_actuel || 0) * (+a.prix_achat || 0)), 0)
         const alertes = arts.filter(a => (+a.stock_actuel || 0) <= (+a.stock_min || 0)).length
@@ -2842,10 +2851,10 @@ function ConsolidationPage({ toast }) {
           rows = rows.map(r => ({ ...r, _nbMentores: r.categorie==='etuveuse' ? (nb[r.id]||0) : '' }))
         }
       }
-      const cols = ['Société', ...visibleColumns.map(c => c.key==='N° CIP' && permisesCat ? 'NPI' : c.key)]
+      const cols = ['Société', ...visibleColumns.filter(c=>!c.inv).map(c => c.key==='N° CIP' && permisesCat ? 'NPI' : c.key)]
       const thead = cols.map(c=>`<th style="background:#eceff3;color:#1a1a1a;padding:6px 10px;white-space:nowrap">${c}</th>`).join('')
       const tbody = rows.map((it,i)=>{
-        const cells = [it.compta_companies?.raison_sociale||'—', ...visibleColumns.map(c=>cfg.val(it,c.key))]
+        const cells = [it.compta_companies?.raison_sociale||'—', ...visibleColumns.filter(c=>!c.inv).map(c=>cfg.val(it,c.key))]
         return `<tr style="background:${i%2===0?'#f8fafc':'white'}">${cells.map(v=>`<td>${v}</td>`).join('')}</tr>`
       }).join('')
       const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
@@ -2962,7 +2971,7 @@ function ConsolidationPage({ toast }) {
           {allColumns.map(c=>(
             <label key={c.key} style={{display:'flex',alignItems:'center',gap:8,fontSize:13,color:'#334155'}}>
               <input type="checkbox" checked={selectedCols===null || selectedCols.includes(c.key)} onChange={()=>toggleCol(c.key)} />
-              {c.key}
+              {c.key}{c.inv && <span style={{fontSize:11,color:'#94a3b8'}}>(inventaire)</span>}
             </label>
           ))}
         </div>
