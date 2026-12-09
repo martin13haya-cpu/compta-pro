@@ -16449,6 +16449,13 @@ function ticketHtml(comp, { titre, numero, date, lignes, total, mentions, signat
 // Cycle d'étuvage créé par un retour d'étuveuse : son stock est porté par
 // l'envoi et le retour, pas par le cycle.
 const cycleDepuisRetour = it => /^Retour de l'envoi /.test(it?.observations || '')
+// Un retour d'étuveuse peut créer plusieurs cycles (un par producteur) : ils portent tous
+// le marqueur du retour ; etuvage_id (premier cycle) reste pour les anciens retours.
+const tagRetourCycle = id => `[retour #${id}]`
+async function supprimerCyclesRetour(companyId, r) {
+  if (r.etuvage_id) await supabase.from('compta_etuvage').delete().eq('id', r.etuvage_id)
+  await supabase.from('compta_etuvage').delete().eq('company_id', companyId).like('observations', `%${tagRetourCycle(r.id)}%`)
+}
 
 // Lots de production : origine du paddy (achats groupés, réceptions).
 async function chargerOriginesLots(companyId, lotIds) {
@@ -16990,39 +16997,64 @@ function EtvEnvoisPage({ companies, companyId, toast, readOnly=false }) {
     const traite = paddySoldeRetour(retour, s)
     setSaving(true)
     const uid = (await supabase.auth.getUser()).data?.user?.id
-    let etuvage_id = null
+    let etuvage_id = null, cyclesCrees = []
     if (retour.creer_etuvage) {
-      // Cycle d'étuvage créé à partir du retour (même calcul que l'étape).
+      // Cycle(s) d'étuvage créé(s) à partir du retour (même calcul que l'étape). Un lot
+      // produit PAR PRODUCTEUR d'origine de l'envoi, au prorata de son paddy, avec le code
+      // produit ETUV-<code étuveuse>-<code producteur> ; sans producteur : ETUV-AAAA-NNN.
       const { data:sp } = await supabase.from('compta_seuils_production').select('etuvage_pct').eq('company_id', companyId).maybeSingle()
       const seuil = +(sp?.etuvage_pct ?? 5)
       const an = String(retour.date_retour).slice(0,4)
-      const { data:exist } = await supabase.from('compta_etuvage').select('lot_sortant').eq('company_id', companyId).like('lot_sortant', `ETUV-${an}-%`)
-      const nums = (exist||[]).map(x => String(x.lot_sortant||'').match(new RegExp(`^ETUV-${an}-(\\d+)$`))).filter(Boolean).map(m => parseInt(m[1],10))
-      const ecartPct = traite > 0 ? Math.round((traite - recu - dech) / traite * 10000) / 100 : 0
+      const { data:exist } = await supabase.from('compta_etuvage').select('lot_sortant').eq('company_id', companyId).like('lot_sortant', 'ETUV-%')
+      const pris = new Set((exist||[]).map(x => x.lot_sortant))
+      const nums = [...pris].map(x => String(x||'').match(new RegExp(`^ETUV-${an}-(\\d+)$`))).filter(Boolean).map(m => parseInt(m[1],10))
       const etv = etvDe(env.etuveuse_id), lot = lotDe(env.lot_id)
-      const { data:et, error:ee } = await supabase.from('compta_etuvage').insert({
-        company_id:companyId, user_id:uid, lot_id:env.lot_id||null, date_etape:retour.date_retour, numero_lot:lot.numero_lot||'',
-        lot_sortant:`ETUV-${an}-${String((nums.length ? Math.max(...nums) : 0) + 1).padStart(3,'0')}`,
-        etuveuse_id:env.etuveuse_id, etuveuse_cooperative:etv.nom_etuveuse||'', cuve:'',
-        paddy_envoye_kg:traite, riz_etuve_recu_kg:recu, dechets_kg:dech, humidite_sortie:num('humidite'),
-        ecart_kg:Math.round((traite-recu)*1000)/1000, taux_rendement:traite>0?Math.round(recu/traite*10000)/100:0,
-        ecart_pct:ecartPct, seuil_alerte_pct:seuil, alerte:Math.abs(ecartPct)>seuil,
-        controle_qualite:'a_verifier', observations:`Retour de l'envoi ${env.numero}${retour.observation?` — ${retour.observation}`:''}`, responsable_section:'',
-      }).select('id').single()
+      const { data:og } = await supabase.from('compta_lot_origines').select('fournisseur_id,producteur_nom,quantite_kg').eq('company_id', companyId).eq('reference', env.numero)
+      const parProd = new Map()
+      for (const o of (og||[]).filter(o => o.fournisseur_id)) { const k = String(o.fournisseur_id), x = parProd.get(k) || { fid:o.fournisseur_id, nom:o.producteur_nom, kg:0 }; x.kg += +o.quantite_kg || 0; parProd.set(k, x) }
+      const prods = [...parProd.values()], totKg = prods.reduce((s, p) => s + p.kg, 0)
+      const r3 = v => Math.round(v * 1000) / 1000
+      const etvCode = codeCourtEtuveuse(etv.code_trace || etv.code_etuveuse) || 'E000'
+      const codeLibre = base => { let c = base, i = 2; while (pris.has(c)) c = `${base}-${i++}`; pris.add(c); return c }
+      // Parts : riz, déchets et paddy répartis au prorata (le reste d'arrondi sur la dernière part).
+      const parts = prods.length ? prods.map(p => ({ p, f:totKg > 0 ? p.kg / totKg : 1 / prods.length })) : [{ p:null, f:1 }]
+      let resteT = traite, resteR = recu, resteD = dech
+      const lignes = parts.map(({ p, f }, i) => {
+        const der = i === parts.length - 1
+        const t = der ? r3(resteT) : r3(traite * f), rr = der ? r3(resteR) : r3(recu * f), dd = der ? r3(resteD) : r3(dech * f)
+        resteT -= t; resteR -= rr; resteD -= dd
+        const prodCode = p ? (prodDe(p.fid)?.code_trace || `P${p.fid}`) : null
+        const ecartPct = t > 0 ? Math.round((t - rr - dd) / t * 10000) / 100 : 0
+        return {
+          company_id:companyId, user_id:uid, lot_id:env.lot_id||null, date_etape:retour.date_retour, numero_lot:lot.numero_lot||'',
+          lot_sortant: p ? codeLibre(`ETUV-${etvCode}-${prodCode}`) : codeLibre(`ETUV-${an}-${String((nums.length ? Math.max(...nums) : 0) + 1).padStart(3,'0')}`),
+          etuveuse_id:env.etuveuse_id, etuveuse_cooperative:etv.nom_etuveuse||'', cuve:'',
+          paddy_envoye_kg:t, riz_etuve_recu_kg:rr, dechets_kg:dd, humidite_sortie:num('humidite'),
+          ecart_kg:r3(t - rr), taux_rendement:t>0?Math.round(rr/t*10000)/100:0,
+          ecart_pct:ecartPct, seuil_alerte_pct:seuil, alerte:Math.abs(ecartPct)>seuil, controle_qualite:'a_verifier',
+          observations:`Retour de l'envoi ${env.numero}${p ? ` — producteur ${p.nom || prodCode}` : ''}${retour.observation?` — ${retour.observation}`:''}`, responsable_section:'',
+        }
+      })
+      const { data:ets, error:ee } = await supabase.from('compta_etuvage').insert(lignes).select('id,lot_sortant')
       if (ee) { setSaving(false); return toast.error(/etuveuse_id|lot_sortant|ecart_pct|schema cache/i.test(ee.message) ? MSG_SCRIPT_ETUVAGE : "Cycle d'étuvage non créé : "+ee.message) }
-      etuvage_id = et.id
-      if (env.code_trace) await supabase.from('compta_etuvage').update({ code_trace:env.code_trace }).eq('id', et.id)
+      cyclesCrees = ets || []; etuvage_id = cyclesCrees[0]?.id || null
+      if (env.code_trace && cyclesCrees.length) await supabase.from('compta_etuvage').update({ code_trace:env.code_trace }).in('id', cyclesCrees.map(c => c.id))
     }
     const { data:ret, error } = await supabase.from('compta_retours_etuveuses').insert({
       company_id:companyId, user_id:uid, envoi_id:env.id, date_retour:retour.date_retour, paddy_traite_kg:traite, riz_etuve_recu_kg:recu,
       dechets_kg:dech, humidite:retour.humidite===''?null:num('humidite'), observation:retour.observation||null, etuvage_id }).select('id').single()
-    if (error) { setSaving(false); if (etuvage_id) await supabase.from('compta_etuvage').delete().eq('id', etuvage_id); return toast.error(error.message) }
+    if (error) { setSaving(false); if (cyclesCrees.length) await supabase.from('compta_etuvage').delete().in('id', cyclesCrees.map(c => c.id)); return toast.error(error.message) }
+    // Les cycles du retour portent son n° (supprimés avec lui, même s'il y en a plusieurs).
+    for (const c of cyclesCrees) {
+      const l = await supabase.from('compta_etuvage').select('observations').eq('id', c.id).maybeSingle()
+      await supabase.from('compta_etuvage').update({ observations:`${l.data?.observations || ''} ${tagRetourCycle(ret.id)}` }).eq('id', c.id)
+    }
     // Le riz paddy étuvé reçu entre en stock (bon d'entrée BE-…), au coût du paddy traité.
     const etvR = etvDe(env.etuveuse_id), lotR = lotDe(env.lot_id)
     const entree = retour.entrer_stock === false ? {} : await entreeRizEtuve({ companyId, uid, rizRecu:recu, paddyTraite:traite, date:retour.date_retour, tiers:`Étuveuse ${etvR.nom_etuveuse||''}`.trim(),
       cle:`RET:${ret.id}`, toast, observations:`Retour de l'envoi ${env.numero}${lotR.numero_lot ? ` — lot ${lotR.numero_lot}` : ''}` })
     setSaving(false)
-    toast.success(`Retour enregistré${etuvage_id?' — cycle d\'étuvage créé en Production':''}${entree.numero ? ` — ${fmtKg(recu)} de riz paddy étuvé entrés en stock (bon ${entree.numero})` : ''}.`)
+    toast.success(`Retour enregistré${cyclesCrees.length > 1 ? ` — ${cyclesCrees.length} lots produits créés en Production (un par producteur : ${cyclesCrees.map(c => c.lot_sortant).join(', ')})` : etuvage_id ? ` — cycle d'étuvage ${cyclesCrees[0]?.lot_sortant || ''} créé en Production` : ''}${entree.numero ? ` — ${fmtKg(recu)} de riz paddy étuvé entrés en stock (bon ${entree.numero})` : ''}.`)
     const r = { ...retour, paddy_traite_kg:traite, riz_etuve_recu_kg:recu, dechets_kg:dech, passage:s.retours.length + 1 }
     setRetour(null)
     if (formatRetour.current === 'ticket') ticketReception(env, r, true); else imprimerFicheRetrait(env, r, true)
@@ -17030,7 +17062,7 @@ function EtvEnvoisPage({ companies, companyId, toast, readOnly=false }) {
   }
   const supprimerRetour = async r => {
     if (!confirm(`Supprimer ce retour du ${dateDoc(r.date_retour)} ?${r.etuvage_id?" Le cycle d'étuvage créé à partir de ce retour sera aussi supprimé.":''}`)) return
-    if (r.etuvage_id) await supabase.from('compta_etuvage').delete().eq('id', r.etuvage_id)
+    await supprimerCyclesRetour(companyId, r)
     await annulerBonsStockAuto(companyId, `RET:${r.id}`)
     await supabase.from('compta_retours_etuveuses').delete().eq('id', r.id)
     toast.success('Retour supprimé (et son entrée de riz paddy étuvé en stock annulée).'); charger()
@@ -17066,7 +17098,7 @@ function EtvEnvoisPage({ companies, companyId, toast, readOnly=false }) {
     const s = sit(env), cycles = s.retours.filter(r => r.etuvage_id).length
     if (!confirm(`Supprimer définitivement l'envoi ${env.numero} ?${s.retours.length ? `\n\nSes ${s.retours.length} retour(s)${cycles ? ` et les ${cycles} cycle(s) d'étuvage créé(s) à partir de ces retours` : ''} seront aussi supprimés.` : ''}\n\nCette suppression est irréversible.`)) return
     for (const r of s.retours) {
-      if (r.etuvage_id) await supabase.from('compta_etuvage').delete().eq('id', r.etuvage_id)
+      await supprimerCyclesRetour(companyId, r)
       await annulerBonsStockAuto(companyId, `RET:${r.id}`)
     }
     await annulerBonsStockAuto(companyId, `ENV:${env.numero}`)
