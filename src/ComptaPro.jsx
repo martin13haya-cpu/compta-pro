@@ -2766,6 +2766,27 @@ function ConsolidationPage({ toast }) {
   const [apercu,        setApercu]        = useState(false)
   const [catFrs,        setCatFrs]        = useState('')     // catégorie de fournisseurs consolidée ('' = toutes)
   const [choixCatFrs,   setChoixCatFrs]   = useState(false)  // fenêtre « Quels fournisseurs ? »
+  const [entreeStock,   setEntreeStock]   = useState(false)  // entrée en stock des achats oubliés en cours
+
+  // Sociétés cochées : entre en stock le paddy acheté (remboursements FRIA en nature, achats hors
+  // FRIA clôturés) saisi sans cocher « entrée en stock ».
+  const entrerAchatsOublies = async () => {
+    if (!selectedIds.length) { toast.error('Cochez au moins une société.'); return }
+    setEntreeStock(true)
+    try {
+      const nomSoc = id => allCompanies.find(c => c.id === id)?.raison_sociale || 'Société'
+      const res = []
+      for (const id of selectedIds) { const a = await achatsSansEntreeStock(id); if (a.friaManq.length || a.grpManq.length) res.push({ id, a }) }
+      if (!res.length) { toast.success(`Rien à entrer : tout le paddy acheté des ${selectedIds.length} société(s) est déjà en stock.`); return }
+      const tot = res.reduce((s, r) => s + r.a.kgF + r.a.kgG, 0)
+      const lignes = res.map(({ id, a }) => `• ${nomSoc(id)} : ${a.friaManq.length ? `${a.friaManq.length} remboursement(s) FRIA (${nbFr(a.kgF)} kg)` : ''}${a.friaManq.length && a.grpManq.length ? ' + ' : ''}${a.grpManq.length ? `${a.grpManq.length} achat(s) hors FRIA (${nbFr(a.kgG)} kg)` : ''}`)
+      if (!confirm(`Paddy acheté mais pas encore entré en stock — ${nbFr(tot)} kg :\n\n${lignes.join('\n')}\n\nCréer leurs bons d'entrée en magasin (article RIZ PADDY) maintenant ?`)) return
+      let ok = 0; const erreurs = []
+      for (const { id, a } of res) { const r = await entrerAchatsManquants(id, a); ok += r.ok; erreurs.push(...r.erreurs.map(e => `${nomSoc(id)} — ${e}`)) }
+      if (erreurs.length) toast.error(`${ok} entrée(s) en stock, ${erreurs.length} en erreur — ${erreurs[0]}`)
+      else toast.success(`${ok} achat(s) entrés en stock dans ${res.length} société(s) (${nbFr(tot)} kg de paddy).`)
+    } finally { setEntreeStock(false) }
+  }
 
   useEffect(()=>{
     (async()=>{
@@ -2919,6 +2940,12 @@ function ConsolidationPage({ toast }) {
           <div style={{display:'flex',gap:12}}>
             <button onClick={selectAllCompanies} style={{fontSize:12,color:'#2563eb',background:'none',border:'none',cursor:'pointer',fontWeight:600}}>Tout cocher</button>
             <button onClick={deselectAllCompanies} style={{fontSize:12,color:'#64748b',background:'none',border:'none',cursor:'pointer',fontWeight:600}}>Tout décocher</button>
+            {(dataType==='articles' || dataType==='stock_periode') && (
+              <button onClick={entrerAchatsOublies} disabled={entreeStock} title="Pour les sociétés cochées : entrer en stock les remboursements FRIA en nature et les achats hors FRIA clôturés saisis sans « entrée en stock »"
+                style={{fontSize:12,color:'white',background:'#0e7490',border:'none',borderRadius:6,padding:'5px 12px',cursor:entreeStock?'wait':'pointer',fontWeight:600}}>
+                {entreeStock ? '⏳ Entrée en stock…' : '🔄 Actualiser le stock (achats non entrés)'}
+              </button>
+            )}
           </div>
         </div>
         <input value={companySearch} onChange={e=>setCompanySearch(e.target.value)} placeholder="🔍 Filtrer par société ou email du compte..."
@@ -8998,42 +9025,13 @@ function MouvementsPage({ companies, companyId, setPage, toast, readOnly=false }
     if (!companyId) { toast?.error("Sélectionnez une société précise (en haut de l'écran)."); return }
     setSynchro(true)
     const fin = () => { setSynchro(false); load() }
-    const [{ data:mv }, { data:grs }, { data:bons }, { data:arts }] = await Promise.all([
-      supabase.from('compta_fria_mouvements').select('*').eq('company_id', companyId).eq('type', 'remboursement').order('date_mouvement').order('numero'),
-      supabase.from('compta_achats_groupes').select('*').eq('company_id', companyId).eq('statut', 'cloture').order('date_achat'),
-      supabase.from('compta_bons_stock').select('tiers').eq('company_id', companyId).eq('type', 'entree'),
-      supabase.from('compta_articles').select('id,designation').eq('company_id', companyId).eq('actif', true),
-    ])
-    const dejaEntres = new Set((bons || []).map(b => b.tiers))
-    const friaManq = (mv || []).filter(m => +m.quantite_kg > 0 && !dejaEntres.has(tiersBonFria(m)))
-    const grpCand = (grs || []).filter(g => !dejaEntres.has(`Achat groupé ${g.numero}`))
-    const { data:lignes } = grpCand.length ? await supabase.from('compta_achats_groupes_lignes').select('*').in('groupe_id', grpCand.map(g => g.id)) : { data:[] }
-    const grpManq = grpCand.map(g => { const ls = (lignes || []).filter(l => l.groupe_id === g.id); return { g, ls, t:totauxAchatGroupe(ls) } }).filter(x => x.t.quantite_kg > 0)
-    if (!friaManq.length && !grpManq.length) { toast?.success('Tout le paddy acheté (remboursements FRIA et achats hors FRIA) est déjà entré en stock.'); return fin() }
-    const kgF = friaManq.reduce((s, m) => s + (+m.quantite_kg || 0), 0), kgG = grpManq.reduce((s, x) => s + x.t.quantite_kg, 0)
-    const liste = [...friaManq.map(m => `• ${pieceFria(m)} — ${nbFr(m.quantite_kg)} kg`), ...grpManq.map(x => `• Achat ${x.g.numero} — ${nbFr(x.t.quantite_kg)} kg`)]
-    if (!confirm(`Paddy acheté mais pas encore entré en stock (${nbFr(kgF + kgG)} kg) :\n${friaManq.length ? `– ${friaManq.length} remboursement(s) FRIA en nature : ${nbFr(kgF)} kg\n` : ''}${grpManq.length ? `– ${grpManq.length} achat(s) hors FRIA clôturé(s) : ${nbFr(kgG)} kg\n` : ''}\n${liste.slice(0, 15).join('\n')}${liste.length > 15 ? '\n…' : ''}\n\nCréer leurs bons d'entrée en magasin maintenant ?`)) return fin()
-    const paddy = (arts || []).find(a => /paddy/i.test(a.designation || '') && !/[ée]tuv/i.test(a.designation || ''))
-    let articleId = paddy?.id || '__nouveau_paddy__'
-    const { data:frs } = friaManq.length ? await supabase.from('compta_fournisseurs').select('id,nom,prenom,nom_societe,village').in('id', [...new Set(friaManq.map(m => m.fournisseur_id))]) : { data:[] }
-    let ok = 0; const erreurs = []
-    const entrer = async (piece, valeurs) => {
-      const { bon, erreur } = await entrerPaddyEnStock(companyId, { article_id:articleId, ...valeurs })
-      if (erreur) erreurs.push(`${piece} : ${erreur}`)
-      else { ok++; if (articleId === '__nouveau_paddy__') articleId = bon._article.id }
-    }
-    const dateOk = d => d && d <= today() ? d : today()
-    for (const m of friaManq) {
-      const f = (frs || []).find(x => String(x.id) === String(m.fournisseur_id)) || {}
-      await entrer(pieceFria(m), { date_bon:dateOk(m.date_mouvement), quantite:m.quantite_kg, prix_unitaire:m.prix_unitaire, tiers:tiersBonFria(m),
-        observationLigne:`Remboursement FRIA ${m.numero}`, observations:`Remboursement du Kit FRIA en nature — ${nomTiersTraca(f) || 'producteur'}${f.village ? ` (${f.village})` : ''}, pièce ${pieceFria(m)}.` })
-    }
-    for (const { g, ls, t:tg } of grpManq) {
-      await entrer(g.numero, { date_bon:dateOk(g.date_achat), quantite:tg.quantite_kg, prix_unitaire:Math.round(tg.montant / tg.quantite_kg * 100) / 100, tiers:`Achat groupé ${g.numero}`,
-        observationLigne:`Achat groupé ${g.numero}`, observations:`Achat groupé ${g.numero}${g.village ? ` — ${g.village}` : ''}${g.commune ? ` (${g.commune})` : ''} : ${ls.length} producteur(s)${g.chef_groupe ? `, chef de groupe ${g.chef_groupe}` : ''}.` })
-    }
+    const a = await achatsSansEntreeStock(companyId)
+    if (!a.friaManq.length && !a.grpManq.length) { toast?.success('Tout le paddy acheté (remboursements FRIA et achats hors FRIA) est déjà entré en stock.'); return fin() }
+    const liste = [...a.friaManq.map(m => `• ${pieceFria(m)} — ${nbFr(m.quantite_kg)} kg`), ...a.grpManq.map(x => `• Achat ${x.g.numero} — ${nbFr(x.t.quantite_kg)} kg`)]
+    if (!confirm(`Paddy acheté mais pas encore entré en stock (${nbFr(a.kgF + a.kgG)} kg) :\n${a.friaManq.length ? `– ${a.friaManq.length} remboursement(s) FRIA en nature : ${nbFr(a.kgF)} kg\n` : ''}${a.grpManq.length ? `– ${a.grpManq.length} achat(s) hors FRIA clôturé(s) : ${nbFr(a.kgG)} kg\n` : ''}\n${liste.slice(0, 15).join('\n')}${liste.length > 15 ? '\n…' : ''}\n\nCréer leurs bons d'entrée en magasin maintenant ?`)) return fin()
+    const { ok, erreurs } = await entrerAchatsManquants(companyId, a)
     if (erreurs.length) toast?.error(`${ok} entrée(s) en stock, ${erreurs.length} en erreur — ${erreurs[0]}`)
-    else toast?.success(`${ok} achat(s) entrés en stock (${nbFr(kgF + kgG)} kg de paddy).`)
+    else toast?.success(`${ok} achat(s) entrés en stock (${nbFr(a.kgF + a.kgG)} kg de paddy).`)
     fin()
   }
 
@@ -14511,6 +14509,46 @@ async function supprimerMouvementFria(companyId, m) {
   for (const tb of Object.values(JOURNAL_TABLE)) await supabase.from(tb).delete().eq('source_type', 'fria').eq('source_id', m.id)
   const { error } = await supabase.from('compta_fria_mouvements').delete().eq('id', m.id)
   return error
+}
+
+// Paddy acheté mais pas encore entré en stock d'une société : remboursements FRIA en nature
+// et achats hors FRIA clôturés saisis sans cocher « entrée en stock » (aucun bon d'entrée).
+async function achatsSansEntreeStock(companyId) {
+  const [{ data:mv }, { data:grs }, { data:bons }, { data:arts }] = await Promise.all([
+    fetchAllRows(() => supabase.from('compta_fria_mouvements').select('*').eq('company_id', companyId).eq('type', 'remboursement').order('date_mouvement').order('numero').order('id')),
+    supabase.from('compta_achats_groupes').select('*').eq('company_id', companyId).eq('statut', 'cloture').order('date_achat'),
+    fetchAllRows(() => supabase.from('compta_bons_stock').select('tiers').eq('company_id', companyId).eq('type', 'entree').order('id')),
+    supabase.from('compta_articles').select('id,designation').eq('company_id', companyId).eq('actif', true),
+  ])
+  const dejaEntres = new Set((bons || []).map(b => b.tiers))
+  const friaManq = (mv || []).filter(m => +m.quantite_kg > 0 && !dejaEntres.has(tiersBonFria(m)))
+  const grpCand = (grs || []).filter(g => !dejaEntres.has(`Achat groupé ${g.numero}`))
+  const { data:lignes } = grpCand.length ? await supabase.from('compta_achats_groupes_lignes').select('*').in('groupe_id', grpCand.map(g => g.id)) : { data:[] }
+  const grpManq = grpCand.map(g => { const ls = (lignes || []).filter(l => l.groupe_id === g.id); return { g, ls, t:totauxAchatGroupe(ls) } }).filter(x => x.t.quantite_kg > 0)
+  return { friaManq, grpManq, arts:arts || [], kgF:friaManq.reduce((s, m) => s + (+m.quantite_kg || 0), 0), kgG:grpManq.reduce((s, x) => s + x.t.quantite_kg, 0) }
+}
+// Crée les bons d'entrée (article RIZ PADDY) des achats renvoyés par achatsSansEntreeStock.
+async function entrerAchatsManquants(companyId, { friaManq, grpManq, arts }) {
+  const paddy = (arts || []).find(a => /paddy/i.test(a.designation || '') && !/[ée]tuv/i.test(a.designation || ''))
+  let articleId = paddy?.id || '__nouveau_paddy__'
+  const { data:frs } = friaManq.length ? await supabase.from('compta_fournisseurs').select('id,nom,prenom,nom_societe,type,code_trace,village').in('id', [...new Set(friaManq.map(m => m.fournisseur_id))]) : { data:[] }
+  let ok = 0; const erreurs = []
+  const entrer = async (piece, valeurs) => {
+    const { bon, erreur } = await entrerPaddyEnStock(companyId, { article_id:articleId, ...valeurs })
+    if (erreur) erreurs.push(`${piece} : ${erreur}`)
+    else { ok++; if (articleId === '__nouveau_paddy__') articleId = bon._article.id }
+  }
+  const dateOk = d => d && d <= today() ? d : today()
+  for (const m of friaManq) {
+    const f = (frs || []).find(x => String(x.id) === String(m.fournisseur_id)) || {}
+    await entrer(pieceFria(m), { date_bon:dateOk(m.date_mouvement), quantite:m.quantite_kg, prix_unitaire:m.prix_unitaire, tiers:tiersBonFria(m),
+      observationLigne:`Remboursement FRIA ${m.numero}`, observations:`Remboursement du Kit FRIA en nature — ${nomTiersTraca(f) || 'producteur'}${f.village ? ` (${f.village})` : ''}, pièce ${pieceFria(m)}.` })
+  }
+  for (const { g, ls, t:tg } of grpManq) {
+    await entrer(g.numero, { date_bon:dateOk(g.date_achat), quantite:tg.quantite_kg, prix_unitaire:Math.round(tg.montant / tg.quantite_kg * 100) / 100, tiers:`Achat groupé ${g.numero}`,
+      observationLigne:`Achat groupé ${g.numero}`, observations:`Achat groupé ${g.numero}${g.village ? ` — ${g.village}` : ''}${g.commune ? ` (${g.commune})` : ''} : ${ls.length} producteur(s)${g.chef_groupe ? `, chef de groupe ${g.chef_groupe}` : ''}.` })
+  }
+  return { ok, erreurs }
 }
 
 async function entrerPaddyEnStock(companyId, { article_id, date_bon, quantite, prix_unitaire, tiers, observations, observationLigne }) {
