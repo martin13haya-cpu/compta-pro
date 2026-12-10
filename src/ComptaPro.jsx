@@ -16883,10 +16883,15 @@ function EtvEnvoisPage({ companies, companyId, toast, readOnly=false }) {
       fetchAllRows(() => supabase.from('compta_achats_groupes_lignes').select('id,fournisseur_id,quantite_kg').eq('company_id', companyId).order('id')),
       fetchAllRows(() => supabase.from('compta_lot_origines').select('id,lot_id,fournisseur_id,producteur_nom,quantite_kg,reference').eq('company_id', companyId).like('reference', 'ENV-%').order('id')),
     ])
-    const recu = {}, envoye = {}, parEnvoi = {}
+    const recu = {}, envoye = {}, parEnvoi = {}, envoisDe = {}
+    // Seules comptent les origines d'un envoi qui existe encore : des origines restées après la
+    // suppression d'un envoi bloquaient à tort le paddy du producteur (« reste 0 kg »).
+    const numsEnvois = new Set((e||[]).map(x => x.numero))
     ;[...(fria||[]), ...(lag||[])].forEach(x => { if (x.fournisseur_id && +x.quantite_kg > 0) recu[x.fournisseur_id] = (recu[x.fournisseur_id]||0) + (+x.quantite_kg) })
-    ;(og||[]).forEach(o => { if (o.fournisseur_id) envoye[o.fournisseur_id] = (envoye[o.fournisseur_id]||0) + (+o.quantite_kg||0); (parEnvoi[o.reference] = parEnvoi[o.reference] || []).push(o) })
-    const liste = (frs||[]).filter(f => recu[f.id] > 0 || envoye[f.id] > 0).map(f => ({ ...f, recu:recu[f.id]||0, envoye:envoye[f.id]||0,
+    ;(og||[]).filter(o => ee || numsEnvois.has(o.reference)).forEach(o => { if (o.fournisseur_id) { envoye[o.fournisseur_id] = (envoye[o.fournisseur_id]||0) + (+o.quantite_kg||0)
+      ;(envoisDe[o.fournisseur_id] = envoisDe[o.fournisseur_id] || []).push(`${o.reference} : ${fmtKg(+o.quantite_kg||0)}`) }
+      ;(parEnvoi[o.reference] = parEnvoi[o.reference] || []).push(o) })
+    const liste = (frs||[]).filter(f => recu[f.id] > 0 || envoye[f.id] > 0).map(f => ({ ...f, recu:recu[f.id]||0, envoye:envoye[f.id]||0, envois:envoisDe[f.id]||[],
       nomAff:(f.type === 'morale' ? f.nom_societe : [f.nom, f.prenom].filter(Boolean).join(' ')) || '—' }))
       .sort((a, b) => a.nomAff.localeCompare(b.nomAff, 'fr'))
     setProd({ liste, parEnvoi })
@@ -17263,7 +17268,8 @@ function EtvEnvoisPage({ companies, companyId, toast, readOnly=false }) {
                     style={{ flex:'1 1 auto', minWidth:0, padding:'8px 10px', borderRadius:8, border:'1px solid ' + (o.fournisseur_id ? '#86efac' : '#d1d5db'), fontSize:13 }} />
                   <input type="number" step="0.001" min="0" placeholder="kg" value={o.kg} onChange={e => setO({ kg:e.target.value })}
                     style={{ width:110, padding:'8px 10px', borderRadius:8, border:'1px solid #d1d5db', fontSize:13, textAlign:'right' }} />
-                  <span style={{ width:120, fontSize:11.5, color:reste != null && (parseFloat(o.kg)||0) > reste + 0.001 ? '#dc2626' : '#64748b' }}>{reste != null ? `reste ${fmtKg(reste)}` : ''}</span>
+                  <span style={{ width:120, fontSize:11.5, color:reste != null && (parseFloat(o.kg)||0) > reste + 0.001 ? '#dc2626' : '#64748b' }}>{reste != null ? `reste ${fmtKg(reste)}` : ''}
+                    {p && reste != null && reste <= 0.001 && <span style={{ display:'block', fontSize:10.5, color:'#92400e' }} title={`Livré : ${fmtKg(p.recu)} — déjà envoyé : ${p.envois.join(' ; ')}`}>livré {fmtKg(p.recu)}, déjà envoyé ({p.envois.map(x => x.split(' : ')[0]).join(', ') || '—'})</span>}</span>
                   <button type="button" title="Retirer" onClick={() => setForm(f => ({ ...f, origines:f.origines.filter((x, j) => j !== i) }))}
                     style={{ border:'none', background:'none', cursor:'pointer', color:'#dc2626', fontSize:16 }}>✕</button>
                 </div> })}
