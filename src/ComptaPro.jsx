@@ -16428,7 +16428,8 @@ async function entreeRizEtuve({ companyId, uid, rizRecu, paddyTraite, date, tier
 function ticketHtml(comp, { titre, numero, date, lignes, total, mentions, signatures }) {
   const c = comp || {}
   const corps = lignes.map(l => l === null ? '<div class="sep"></div>'
-    : `<div class="l${l[2] ? ' b' : ''}"><span>${echapHtml(l[0])}</span><span>${echapHtml(l[1])}</span></div>`).join('')
+    // Valeur courte (quantité, montant) : jamais coupée ; c'est le libellé qui passe à la ligne.
+    : `<div class="l${l[2] ? ' b' : ''}"><span>${echapHtml(l[0])}</span><span${String(l[1] ?? '').length <= 16 ? ' class="nw"' : ''}>${echapHtml(l[1])}</span></div>`).join('')
   return `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><title>${echapHtml(titre)} ${echapHtml(numero)}</title>
     <style>
       @page { size: 80mm auto; margin: 3mm; }
@@ -16438,7 +16439,7 @@ function ticketHtml(comp, { titre, numero, date, lignes, total, mentions, signat
       .pt { font-size: 8.5pt; } .titre { margin: 6px 0 2px; font-weight: 700; font-size: 11.5pt; }
       .sep { border-top: 1px dashed #000; margin: 5px 0; }
       .l { display: flex; justify-content: space-between; gap: 6px; padding: 1px 0; }
-      .l span:first-child { flex: 0 0 auto; } .l span:last-child { text-align: right; overflow-wrap: anywhere; } .b { font-weight: 700; }
+      .l span:first-child { flex: 0 1 auto; overflow-wrap: break-word; } .l span:last-child { flex: 0 1 auto; text-align: right; overflow-wrap: break-word; } .l span.nw { flex: 0 0 auto; white-space: nowrap; } .b { font-weight: 700; }
       .tot { border-top: 2px solid #000; border-bottom: 2px solid #000; margin: 6px 0; padding: 4px 0; font-weight: 700; font-size: 12pt; display: flex; justify-content: space-between; }
       .sig { margin-top: 18px; font-size: 9pt; } .sig div { border-top: 1px dotted #000; margin-top: 26px; padding-top: 2px; text-align: center; }
       .print-btn { position: fixed; top: 6px; right: 6px; background: #2563eb; color: #fff; border: none; padding: 7px 12px; border-radius: 5px; font-size: 12px; cursor: pointer; }
