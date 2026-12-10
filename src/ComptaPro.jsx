@@ -8576,7 +8576,7 @@ function BonsStockPage({ companies, companyId, toast, readOnly=false }) {
     if (!companyId) { setBons([]); setArticles([]); setLoading(false); return }
     setLoading(true)
     const [{ data:b, error }, { data:a }] = await Promise.all([
-      supabase.from('compta_bons_stock').select('*').eq('company_id', companyId).order('date_bon', { ascending:false }).order('created_at', { ascending:false }).limit(500),
+      fetchAllRows(() => supabase.from('compta_bons_stock').select('*').eq('company_id', companyId).order('date_bon', { ascending:false }).order('created_at', { ascending:false }).order('id', { ascending:false })),
       supabase.from('compta_articles').select('id,designation,unite,stock_actuel,prix_achat,prix_vente').eq('company_id', companyId).eq('actif', true).order('designation'),
     ])
     setErreurTable(!!error && /compta_bons_stock|does not exist|schema cache/i.test(error.message || ''))
@@ -8977,11 +8977,15 @@ function MouvementsPage({ companies, companyId, setPage, toast, readOnly=false }
 
   const load = useCallback(async()=>{
     const { data:adock } = await supabase.auth.getUser(); const uidock=adock?.user?.id
-    let q = supabase.from('compta_mouvements_stock').select('*,compta_articles(code,designation,unite)').order('date_mvt',{ascending:false}).limit(500)
-    q = parSociete(q, companyId, uidock)   // toute la société, pas seulement les saisies de l'utilisateur
-    if (dateFrom)  q=q.gte('date_mvt',dateFrom)
-    if (dateTo)    q=q.lte('date_mvt',dateTo)
-    const { data } = await q; setItems(data||[]); chargerCommunes(data||[])
+    // Tous les mouvements (pas de limite à 500 : les plus anciens disparaissaient de l'écran).
+    const build = () => {
+      let q = supabase.from('compta_mouvements_stock').select('*,compta_articles(code,designation,unite)').order('date_mvt',{ascending:false}).order('id',{ascending:false})
+      q = parSociete(q, companyId, uidock)   // toute la société, pas seulement les saisies de l'utilisateur
+      if (dateFrom)  q=q.gte('date_mvt',dateFrom)
+      if (dateTo)    q=q.lte('date_mvt',dateTo)
+      return q
+    }
+    const { data } = await fetchAllRows(build); setItems(data||[]); chargerCommunes(data||[])
   },[companyId,dateFrom,dateTo,chargerCommunes])
 
   useEffect(()=>{ load() },[load])
