@@ -2125,9 +2125,13 @@ const consolAvVal = (it, type, field) => {
   const a = (Array.isArray(it._avances)?it._avances:[]).find(x=>x.type_avance===type)
   return a ? (Number(a[field])||'') : ''
 }
+// Colonnes des mentorés d'une étuveuse : si l'une est exportée, l'étuveuse est répétée
+// sur autant de lignes qu'elle a de mentorés (une ligne par mentoré).
+const CONSOL_COLS_MENTORE = ['Mentoré - Nom et prénoms','Mentoré - NPI','Mentoré - Contact','Mentoré - Genre','Mentoré - Handicap','Mentoré - Village','Mentoré - Date de naissance']
+const consolDateFr = d => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || ''); return m ? `${m[3]}/${m[2]}/${m[1]}` : (d || '') }
 const CONSOL_TIERS_COLUMNS = (isFourn) => [
   {key:'Type'},...(isFourn?[{key:'Code'}]:[]),{key:'Nom'},
-  ...(isFourn?[{key:'Prénom'},{key:'Nombre de mentorés'}]:[]),
+  ...(isFourn?[{key:'Prénom'},{key:'Nombre de mentorés'},...CONSOL_COLS_MENTORE.map(key=>({key}))]:[]),
   {key:'Téléphone'},{key:'Provenance'},
   ...(isFourn?[{key:'Coopérative'},{key:'N° Contrat'}]:[]),
   {key:'N° IFU'},{key:'N° CIP'},{key:'Email'},{key:'Adresse'},{key:'Genre'},{key:'Handicap'},
@@ -2152,6 +2156,13 @@ const consolTiersVal = (it,c) => ({
   'Prénom': it.prenom||'',
   'Code': it.code_trace||'',
   'Nombre de mentorés': it._nbMentores ?? '',
+  'Mentoré - Nom et prénoms': it._mentore?.nom_prenoms || '',
+  'Mentoré - NPI': it._mentore?.npi || '',
+  'Mentoré - Contact': it._mentore?.contact || '',
+  'Mentoré - Genre': it._mentore?.genre || '',
+  'Mentoré - Handicap': !it._mentore ? '' : it._mentore.handicap === true ? 'Oui' : it._mentore.handicap === false ? 'Non' : (it._mentore.handicap || ''),
+  'Mentoré - Village': it._mentore?.village || '',
+  'Mentoré - Date de naissance': consolDateFr(it._mentore?.date_naissance),
   'Téléphone': it.telephone||'',
   'Provenance': it.provenance||'',
   'Coopérative': it.cooperative_affiliee||'',
@@ -2224,7 +2235,7 @@ const consolArticleVal = (a,c) => ({
 // Champs propres à chaque catégorie de fournisseurs (mêmes listes que les exports de la page
 // Fournisseurs) : une étuveuse, un intermédiaire ou un transporteur n'a ni bas-fonds, ni Kit FRIA, ni mentor.
 const CONSOL_COLS_CATEGORIE = {
-  etuveuse: ['Type','Code','Nom','Prénom','Nombre de mentorés','Téléphone','N° IFU','N° CIP','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge',"Tranche d'âge",'Nationalité'],
+  etuveuse: ['Type','Code','Nom','Prénom','Nombre de mentorés',...CONSOL_COLS_MENTORE,'Téléphone','N° IFU','N° CIP','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge',"Tranche d'âge",'Nationalité'],
   intermediaire: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Email','Adresse','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge','Nationalité'],
   transporteur: ['Type','Code','Nom','Prénom','Téléphone','N° IFU','N° CIP','Email','Adresse','Genre','Handicap','Département','Commune','Arrondissement','Village','Date de naissance','Âge','Nationalité'],
 }
@@ -2809,7 +2820,7 @@ function ConsolidationPage({ toast }) {
   // « Nombre de mentorés » ne concerne que les étuveuses : visible pour la catégorie étuveuses
   // ou « Tous les fournisseurs » (vide pour les autres catégories).
   const allColumns = permisesCat ? permisesCat.map(key => ({ key }))
-    : (cfg.columns || []).filter(c => c.key!=='Nombre de mentorés' || (dataType==='fournisseurs' && !catFrs))
+    : (cfg.columns || []).filter(c => (c.key!=='Nombre de mentorés' && !CONSOL_COLS_MENTORE.includes(c.key)) || (dataType==='fournisseurs' && !catFrs))
   // L'ordre d'export suit l'ordre de selectedCols, pas l'ordre fixe de allColumns —
   // meme convention que TiersPage, pour permettre le reordonnancement via moveCol.
   const visibleColumns = (selectedCols===null ? allColumns.map(c=>c.key) : selectedCols)
@@ -2862,14 +2873,19 @@ function ConsolidationPage({ toast }) {
         const byF = {}
         av.forEach(a=>{ (byF[a.fournisseur_id]=byF[a.fournisseur_id]||[]).push(a) })
         rows = rows.map(r=>({ ...r, _avances: byF[r.id]||[] }))
-        if (visibleColumns.some(c => c.key==='Nombre de mentorés')) {
+        const avecDetail = visibleColumns.some(c => CONSOL_COLS_MENTORE.includes(c.key))
+        if (avecDetail || visibleColumns.some(c => c.key==='Nombre de mentorés')) {
           const etv = rows.filter(r => r.categorie==='etuveuse').map(r => r.id)
-          const nb = {}
+          const parF = {}
           for (let i=0; i<etv.length; i+=CHUNK) {
-            const { data:ms } = await supabase.from('compta_etuveuses_mentores').select('fournisseur_id').in('fournisseur_id', etv.slice(i,i+CHUNK))
-            ;(ms||[]).forEach(m => { nb[m.fournisseur_id] = (nb[m.fournisseur_id]||0) + 1 })
+            const { data:ms, error:errM } = await supabase.from('compta_etuveuses_mentores')
+              .select('fournisseur_id,nom_prenoms,npi,contact,genre,handicap,village,date_naissance,ordre').in('fournisseur_id', etv.slice(i,i+CHUNK)).order('ordre')
+            if (errM) { toast.error(errM.message); return }
+            ;(ms||[]).forEach(m => { (parF[m.fournisseur_id] ||= []).push(m) })
           }
-          rows = rows.map(r => ({ ...r, _nbMentores: r.categorie==='etuveuse' ? (nb[r.id]||0) : '' }))
+          rows = rows.map(r => ({ ...r, _nbMentores: r.categorie==='etuveuse' ? (parF[r.id]||[]).length : '' }))
+          // Une ligne par mentoré : le nom de l'étuveuse (mentor) est répété pour chacun.
+          if (avecDetail) rows = rows.flatMap(r => (parF[r.id]||[]).length ? parF[r.id].map(m => ({ ...r, _mentore:m })) : [r])
         }
       }
       const cols = ['Société', ...visibleColumns.filter(c=>!c.inv).map(c => c.key==='N° CIP' && permisesCat ? 'NPI' : c.key)]
