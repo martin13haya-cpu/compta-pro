@@ -4896,20 +4896,23 @@ const SYSCOHADA_SOCLE = [
 async function numerosSousCompte(collectif, cid) {
   const { data:ad } = await supabase.auth.getUser()
   const uid = ad?.user?.id; const isAdmin = ad?.user?.email===SUPER_ADMIN_EMAIL
-  let q = supabase.from('compta_plan_comptable').select('numero').like('numero', collectif+'%')
-  if (isAdmin) { if (cid) q = q.eq('company_id', cid) }
-  else { if (cid) q = q.eq('company_id', cid); else q = q.eq('user_id', uid) }
-  const { data } = await q
+  // Toutes les lignes (au-delà de 1 000 sous-comptes, un numéro déjà pris pouvait être réattribué).
+  const bq = () => { let q = supabase.from('compta_plan_comptable').select('numero').like('numero', collectif+'%').order('id')
+    if (isAdmin) { if (cid) q = q.eq('company_id', cid) }
+    else { if (cid) q = q.eq('company_id', cid); else q = q.eq('user_id', uid) }
+    return q }
+  const { data } = await fetchAllRows(bq)
   const nums = new Set((data||[]).map(r=>String(r.numero)))
   // Filet de sécurité anti-doublon : si un tiers porte déjà un numero_compte de ce collectif
   // sans ligne correspondante dans le plan comptable (nettoyage antérieur, insertion manquée…),
   // on l'inclut quand même pour ne jamais réattribuer un numéro déjà pris par quelqu'un d'autre.
   const tiersTable = collectif===COLLECTIF_FOURNISSEUR ? 'compta_fournisseurs' : collectif===COLLECTIF_CLIENT ? 'compta_clients' : null
   if (tiersTable) {
-    let qt = supabase.from(tiersTable).select('numero_compte').like('numero_compte', collectif+'%')
-    if (isAdmin) { if (cid) qt = qt.eq('company_id', cid) }
-    else { if (cid) qt = qt.eq('company_id', cid); else qt = qt.eq('user_id', uid) }
-    const { data:dt } = await qt
+    const bqt = () => { let qt = supabase.from(tiersTable).select('numero_compte').like('numero_compte', collectif+'%').order('id')
+      if (isAdmin) { if (cid) qt = qt.eq('company_id', cid) }
+      else { if (cid) qt = qt.eq('company_id', cid); else qt = qt.eq('user_id', uid) }
+      return qt }
+    const { data:dt } = await fetchAllRows(bqt)
     ;(dt||[]).forEach(r=>{ if (r.numero_compte) nums.add(String(r.numero_compte)) })
   }
   return [...nums]
@@ -18069,7 +18072,7 @@ function ComptabilitePage({ companies, companyId, toast, readOnly=false }) {
     const map = {}
     ;(ecr||[]).forEach(e=>{ (map[e.piece_id] ||= { piece_id:e.piece_id, journal:e.journal, date_ecriture:e.date_ecriture, numero_piece:e.numero_piece, numero_facture:e.numero_facture, reference:e.reference, libelle:e.libelle, lignes:[] }).lignes.push(e) })
     setPieces(Object.values(map))
-    const { data:pc } = await scope(supabase.from('compta_plan_comptable').select('numero,libelle'))
+    const { data:pc } = await fetchAllRows(() => scope(supabase.from('compta_plan_comptable').select('numero,libelle').order('id')))
     setComptes((pc||[]).sort((a,b)=>String(a.numero).localeCompare(String(b.numero),undefined,{numeric:true})))
     setLoading(false)
   },[companyId,journalF,dateFrom,dateTo])
@@ -18306,9 +18309,9 @@ function GrandLivrePage({ companies, companyId, toast, readOnly=false }) {
     const uid=ad?.user?.id; const isAdmin=ad?.user?.email===SUPER_ADMIN_EMAIL
     const scope = (q) => { if (isAdmin) { if(companyId) q=q.eq('company_id',companyId) } else { if (companyId) q = q.eq('company_id', companyId); else q = q.eq('user_id', uid) } return q }
     const [pc, fo, cl, ac, ps, rg, fa, jc, jb, jm, ec] = await Promise.all([
-      scope(supabase.from('compta_plan_comptable').select('numero,libelle,est_collectif')),
-      scope(supabase.from('compta_fournisseurs').select('id,type,nom,nom_societe,numero_compte')),
-      scope(supabase.from('compta_clients').select('id,type,nom,nom_societe,numero_compte')),
+      fetchAllRows(() => scope(supabase.from('compta_plan_comptable').select('numero,libelle,est_collectif').order('id'))),
+      fetchAllRows(() => scope(supabase.from('compta_fournisseurs').select('id,type,nom,nom_societe,numero_compte').order('id'))),
+      fetchAllRows(() => scope(supabase.from('compta_clients').select('id,type,nom,nom_societe,numero_compte').order('id'))),
       scope(supabase.from('compta_achats_semi_finis').select('date_achat,fournisseur_id,nom_fournisseur,numero_fact,montant,montant_paye,compte_paiement')),
       scope(supabase.from('compta_prestations').select('date_prestation,client_id,numero_facture,description,montant')),
       scope(supabase.from('compta_reglements').select('date_paiement,tiers_type,tiers_nom,montant_paye,numero_facture,mode_paiement')),
@@ -19415,9 +19418,9 @@ function EtatsFinanciersPage({ companies, companyId, toast }) {
     const uid = ad?.user?.id; const isAdmin = ad?.user?.email === SUPER_ADMIN_EMAIL
     const scope = (q) => { if (isAdmin) { if (companyId) q = q.eq('company_id', companyId) } else { if (companyId) q = q.eq('company_id', companyId); else q = q.eq('user_id', uid) } return q }
     const [pc, fo, cl, ac, rg, fa, jc, jb, jm, ec] = await Promise.all([
-      scope(supabase.from('compta_plan_comptable').select('numero,libelle,est_collectif')),
-      scope(supabase.from('compta_fournisseurs').select('id,type,nom,nom_societe,numero_compte')),
-      scope(supabase.from('compta_clients').select('id,type,nom,nom_societe,numero_compte')),
+      fetchAllRows(() => scope(supabase.from('compta_plan_comptable').select('numero,libelle,est_collectif').order('id'))),
+      fetchAllRows(() => scope(supabase.from('compta_fournisseurs').select('id,type,nom,nom_societe,numero_compte').order('id'))),
+      fetchAllRows(() => scope(supabase.from('compta_clients').select('id,type,nom,nom_societe,numero_compte').order('id'))),
       scope(supabase.from('compta_achats_semi_finis').select('date_achat,nom_fournisseur,montant')),
       scope(supabase.from('compta_reglements').select('date_paiement,tiers_type,tiers_nom,montant_paye')),
       scope(supabase.from('compta_documents').select('date_doc,client_id,montant_ttc,type_doc').eq('type_doc', 'facture')),
@@ -19480,9 +19483,10 @@ function EtatsFinanciersPage({ companies, companyId, toast }) {
   const chargerPlanComptes = useCallback(async () => {
     const { data: ad } = await supabase.auth.getUser()
     const uid = ad?.user?.id; const isAdmin = ad?.user?.email === SUPER_ADMIN_EMAIL
-    let q = supabase.from('compta_plan_comptable').select('numero,libelle')
-    if (isAdmin) { if (companyId) q = q.eq('company_id', companyId) } else { if (companyId) q = q.eq('company_id', companyId); else q = q.eq('user_id', uid) }
-    const { data } = await q
+    const build = () => { let q = supabase.from('compta_plan_comptable').select('numero,libelle').order('id')
+      if (isAdmin) { if (companyId) q = q.eq('company_id', companyId) } else { if (companyId) q = q.eq('company_id', companyId); else q = q.eq('user_id', uid) }
+      return q }
+    const { data } = await fetchAllRows(build)
     setPlanComptes((data || []).sort((a, b) => String(a.numero).localeCompare(String(b.numero), undefined, { numeric: true })))
   }, [companyId])
   useEffect(() => { chargerPlanComptes() }, [chargerPlanComptes])
@@ -19980,9 +19984,9 @@ function BalancePage({ companies, companyId, toast }) {
     const uid=ad?.user?.id; const isAdmin=ad?.user?.email===SUPER_ADMIN_EMAIL
     const scope = (q) => { if (isAdmin) { if(companyId) q=q.eq('company_id',companyId) } else { if (companyId) q = q.eq('company_id', companyId); else q = q.eq('user_id', uid) } return q }
     const [pc, fo, cl, ac, ps, rg, fa, jc, jb, jm, ec] = await Promise.all([
-      scope(supabase.from('compta_plan_comptable').select('numero,libelle,est_collectif')),
-      scope(supabase.from('compta_fournisseurs').select('id,type,nom,nom_societe,numero_compte')),
-      scope(supabase.from('compta_clients').select('id,type,nom,nom_societe,numero_compte')),
+      fetchAllRows(() => scope(supabase.from('compta_plan_comptable').select('numero,libelle,est_collectif').order('id'))),
+      fetchAllRows(() => scope(supabase.from('compta_fournisseurs').select('id,type,nom,nom_societe,numero_compte').order('id'))),
+      fetchAllRows(() => scope(supabase.from('compta_clients').select('id,type,nom,nom_societe,numero_compte').order('id'))),
       scope(supabase.from('compta_achats_semi_finis').select('date_achat,fournisseur_id,nom_fournisseur,montant')),
       scope(supabase.from('compta_prestations').select('date_prestation,client_id,montant')),
       scope(supabase.from('compta_reglements').select('date_paiement,tiers_type,tiers_nom,montant_paye')),
@@ -20190,10 +20194,12 @@ function PlanComptablePage({ companies, companyId, toast, readOnly=false }) {
   const load = useCallback(async()=>{
     const { data:ad } = await supabase.auth.getUser()
     const uid=ad?.user?.id; const isAdmin=ad?.user?.email===SUPER_ADMIN_EMAIL
-    let q = supabase.from('compta_plan_comptable').select('*')
-    if (isAdmin) { if (companyId) q=q.eq('company_id',companyId) }
-    else { if (companyId) q = q.eq('company_id', companyId); else q = q.eq('user_id', uid) }
-    const { data } = await q
+    // Tout le plan (pas de plafond à 1 000 lignes : le compteur et la liste étaient tronqués).
+    const build = () => { let q = supabase.from('compta_plan_comptable').select('*').order('id')
+      if (isAdmin) { if (companyId) q=q.eq('company_id',companyId) }
+      else { if (companyId) q = q.eq('company_id', companyId); else q = q.eq('user_id', uid) }
+      return q }
+    const { data } = await fetchAllRows(build)
     const sorted = (data||[]).sort((a,b)=>{
       const pa=String(a.numero).slice(0,4), pb=String(b.numero).slice(0,4)
       if (pa!==pb) return pa.localeCompare(pb)
@@ -20250,7 +20256,7 @@ function PlanComptablePage({ companies, companyId, toast, readOnly=false }) {
       if (!cid) { toast.error('Veuillez sélectionner une société.'); setGenerating(false); return }
       // Helpers scopés UNIQUEMENT par société (robuste quel que soit le créateur des fiches)
       const numerosCo = async (collectif) => {
-        const { data } = await supabase.from('compta_plan_comptable').select('numero').like('numero', collectif+'%').eq('company_id', cid)
+        const { data } = await fetchAllRows(() => supabase.from('compta_plan_comptable').select('numero').like('numero', collectif+'%').eq('company_id', cid).order('id'))
         return (data||[]).map(r=>String(r.numero))
       }
       const assurerCollectifCo = async (collectif, lib) => {
@@ -20263,8 +20269,8 @@ function PlanComptablePage({ companies, companyId, toast, readOnly=false }) {
         { tableTiers:'compta_clients',      collectif:COLLECTIF_CLIENT,      lib:'Clients' },
       ]) {
         await assurerCollectifCo(conf.collectif, conf.lib)
-        const { data:tiers } = await supabase.from(conf.tableTiers)
-          .select('id,type,nom,nom_societe,numero_compte').eq('company_id', cid)
+        const { data:tiers } = await fetchAllRows(() => supabase.from(conf.tableTiers)
+          .select('id,type,nom,nom_societe,numero_compte').eq('company_id', cid).order('id'))
         const libOf = t => t.type==='morale' ? (t.nom_societe||'') : (t.nom||'')
         let nums = await numerosCo(conf.collectif)
         const numSet = new Set(nums)
@@ -20299,9 +20305,9 @@ function PlanComptablePage({ companies, companyId, toast, readOnly=false }) {
       const cid = companyId || companies[0]?.id
       if(!cid){ toast.error('Veuillez sélectionner une société.'); setGenerating(false); return }
       const [fo, cl, pc] = await Promise.all([
-        supabase.from('compta_fournisseurs').select('numero_compte,actif').eq('company_id',cid),
-        supabase.from('compta_clients').select('numero_compte,actif').eq('company_id',cid),
-        supabase.from('compta_plan_comptable').select('id,numero,est_collectif').eq('company_id',cid),
+        fetchAllRows(() => supabase.from('compta_fournisseurs').select('numero_compte,actif').eq('company_id',cid).order('id')),
+        fetchAllRows(() => supabase.from('compta_clients').select('numero_compte,actif').eq('company_id',cid).order('id')),
+        fetchAllRows(() => supabase.from('compta_plan_comptable').select('id,numero,est_collectif').eq('company_id',cid).order('id')),
       ])
       const used = new Set()
       ;(fo.data||[]).forEach(x=>{ if(x.numero_compte && x.actif!==false) used.add(String(x.numero_compte)) })
@@ -20336,8 +20342,8 @@ function PlanComptablePage({ companies, companyId, toast, readOnly=false }) {
         { tableTiers:'compta_fournisseurs', collectif:COLLECTIF_FOURNISSEUR, lib:'Fournisseurs' },
         { tableTiers:'compta_clients',      collectif:COLLECTIF_CLIENT,      lib:'Clients' },
       ]) {
-        const { data:tiers } = await supabase.from(conf.tableTiers)
-          .select('id,type,nom,nom_societe,numero_compte').eq('company_id', cid).eq('actif', true)
+        const { data:tiers } = await fetchAllRows(() => supabase.from(conf.tableTiers)
+          .select('id,type,nom,nom_societe,numero_compte').eq('company_id', cid).eq('actif', true).order('id'))
         const libOf = t => t.type==='morale' ? (t.nom_societe||'') : (t.nom||'')
 
         const groups = {}
@@ -20438,7 +20444,7 @@ function PlanComptablePage({ companies, companyId, toast, readOnly=false }) {
       const { data:ad }=await supabase.auth.getUser(); const uid=ad?.user?.id
       const cid = companyId || companies[0]?.id
       if(!cid){ toast.error('Veuillez sélectionner une société.'); setGenerating(false); return }
-      const { data:existing } = await supabase.from('compta_plan_comptable').select('numero').eq('company_id',cid)
+      const { data:existing } = await fetchAllRows(() => supabase.from('compta_plan_comptable').select('numero').eq('company_id',cid).order('id'))
       const have = new Set((existing||[]).map(r=>String(r.numero)))
       const toInsert = SYSCOHADA_SOCLE.filter(([n])=>!have.has(String(n)))
         .map(([numero,libelle])=>({ company_id:cid, user_id:uid, numero:String(numero), libelle, est_collectif:false }))
@@ -22985,8 +22991,8 @@ function JournalPage({ table, title, icon, journalType='caisse', companies, comp
     const uid=ad?.user?.id; const isAdmin=ad?.user?.email===SUPER_ADMIN_EMAIL
     const scope=q=>{ if(companyId) q=q.eq('company_id',companyId); else q=q.eq('user_id',uid); return q }
     const [fo,cl]=await Promise.all([
-      scope(supabase.from('compta_fournisseurs').select('type,nom,nom_societe,numero_compte')),
-      scope(supabase.from('compta_clients').select('type,nom,nom_societe,numero_compte')),
+      fetchAllRows(() => scope(supabase.from('compta_fournisseurs').select('type,nom,nom_societe,numero_compte').order('id'))),
+      fetchAllRows(() => scope(supabase.from('compta_clients').select('type,nom,nom_societe,numero_compte').order('id'))),
     ])
     const map=[]
     ;(fo.data||[]).forEach(f=>{ if(f.numero_compte) map.push({numero:String(f.numero_compte), nom:f.type==='morale'?(f.nom_societe||''):(f.nom||''), cat:'fournisseur'}) })
