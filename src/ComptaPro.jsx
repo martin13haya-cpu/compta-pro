@@ -4079,7 +4079,7 @@ function ComDashboard({ companies, companyId, setPage }) {
     return { a, jours:parJour > 0 ? Math.round((+a.stock_actuel) / parJour) : null, v:(+a.stock_actuel) * (+a.prix_achat || 0) } })
   const coutVentes = Object.entries(sortiesP).reduce((s, [id, q]) => s + q * (+arts.find(a => String(a.id) === String(id))?.prix_achat || 0), 0)
   const joursStock = coutVentes > 0 ? Math.round(valeurStock / (coutVentes / longueur)) : null
-  const ruptures = arts.filter(a => (+a.stock_actuel || 0) <= 0), sousMin = arts.filter(a => +a.stock_min > 0 && +a.stock_actuel > 0 && +a.stock_actuel <= +a.stock_min)
+  const ruptures = arts.filter(a => (+a.stock_actuel || 0) <= 0), negatifs = arts.filter(a => (+a.stock_actuel || 0) < -0.0005), sousMin = arts.filter(a => +a.stock_min > 0 && +a.stock_actuel > 0 && +a.stock_actuel <= +a.stock_min)
   const dormants = rotation.filter(x => { const ds = derniereSortie[x.a.id]; return !ds || comJours(ds, today()) > 90 })
   const valeurDormante = dormants.reduce((s, x) => s + x.v, 0)
 
@@ -4095,7 +4095,8 @@ function ComDashboard({ companies, companyId, setPage }) {
 
   // ── Alertes ──
   const alertes = [
-    ruptures.length && ['Stock en rupture ou négatif', `${ruptures.length} article(s)`, 'stock'],
+    negatifs.length && ['Stock négatif (anomalie à corriger)', negatifs.map(x => `${x.designation} : ${nbFr(Math.round((+x.stock_actuel || 0) * 1000) / 1000)} ${x.unite || ''}`).join(' ; '), 'stock'],
+    ruptures.length > negatifs.length && ['Stock en rupture (à zéro)', `${ruptures.length - negatifs.length} article(s)`, 'stock'],
     sousMin.length && ['Stock sous le minimum', `${sousMin.length} article(s)`, 'stock'],
     tranches[3].v > 0 && ['Créances de plus de 90 jours', fcfa(tranches[3].v), 'reglements_clients'],
     lignesNeg && ['Ventes sous le prix d\'achat', `${lignesNeg} ligne(s) de facture`, 'commercial'],
@@ -9532,8 +9533,8 @@ function InventairePage({ companies, companyId, setCompanyId, toast }) {
     if (!companyId) return
     if (!confirm('Recalculer le stock de tous les articles à partir de l\'historique des mouvements ?\nCette opération peut prendre quelques secondes.')) return
     // Load all movements for this company
-    const { data: mvts } = await supabase.from('compta_mouvements_stock')
-      .select('article_id, type, quantite').eq('company_id', companyId)
+    const { data: mvts } = await fetchAllRows(() => supabase.from('compta_mouvements_stock')
+      .select('article_id, type, quantite').eq('company_id', companyId).order('id'))
     if (!mvts) return
     // Compute net stock per article
     const stockMap = {}
@@ -14464,7 +14465,8 @@ async function retirerBonStock(b) {
   ;(b.lignes || []).forEach(l => { cumul[l.article_id] = (cumul[l.article_id] || 0) + (Number(l.quantite) || 0) })
   if (b.type === 'entree') {
     const neg = (frais || []).filter(a => (a.stock_actuel || 0) - cumul[a.id] < 0)
-    if (neg.length && !confirm(`Attention : après annulation du bon ${b.numero}, le stock sera négatif :\n${neg.map(a => `• ${a.designation} : ${nbFr(a.stock_actuel || 0)} → ${nbFr((a.stock_actuel || 0) - cumul[a.id])} ${a.unite || ''}`).join('\n')}\n\nCela arrive quand le stock était déjà négatif avant cette entrée, ou quand une partie a déjà été sortie. Annuler quand même ?`)) return { abandon:true }
+    // Bloquant : le stock ne peut pas devenir négatif (marchandise déjà sortie).
+    if (neg.length) return { error:{ message:`Stock insuffisant pour annuler le bon ${b.numero} : ${neg.map(a => `${a.designation} ${nbFr(a.stock_actuel || 0)} ${a.unite || ''} en stock pour ${nbFr(cumul[a.id])} à retirer`).join(' ; ')}. Une partie a déjà été sortie (envoi, production…) : annulez d'abord ces sorties.` } }
   }
   for (const a of frais || []) {
     await supabase.from('compta_articles').update({ stock_actuel:b.type === 'entree' ? (a.stock_actuel || 0) - cumul[a.id] : (a.stock_actuel || 0) + cumul[a.id] }).eq('id', a.id)
@@ -15727,8 +15729,8 @@ function EpargneFriaPage({ companies, companyId, toast, readOnly=false }) {
         ecart = q - (Number(ligneBon.quantite) || 0)
         const { data:a } = await supabase.from('compta_articles').select('id,designation,unite,stock_actuel').eq('id', ligneBon.article_id).maybeSingle()
         article = a || null
-        if (article && ecart < 0 && (article.stock_actuel || 0) + ecart < 0 &&
-          !confirm(`Attention : après correction, le stock de ${article.designation} sera négatif (${nbFr(article.stock_actuel || 0)} → ${nbFr((article.stock_actuel || 0) + ecart)} ${article.unite || ''}).\n\nCela arrive quand le stock était déjà négatif avant cette entrée, ou quand une partie a déjà été sortie. Continuer ?`)) return
+        if (article && ecart < 0 && (article.stock_actuel || 0) + ecart < -0.0005)
+          return toast.error(`Correction impossible : le stock de ${article.designation} deviendrait négatif (${nbFr(article.stock_actuel || 0)} → ${nbFr((article.stock_actuel || 0) + ecart)} ${article.unite || ''}). Une partie de ce paddy a déjà été sortie : annulez d'abord ces sorties.`)
       }
     }
     setSaving(true)
@@ -16400,6 +16402,11 @@ async function articleEtuvage(companyId, uid, sorte, prixDefaut = 0) {
 }
 
 async function passerBonStockAuto({ companyId, uid, type, article, quantite, prix, date, tiers, motif, cle, observations }) {
+  if (type === 'sortie') {
+    const { data:st } = await supabase.from('compta_articles').select('stock_actuel,designation,unite').eq('id', article.id).single()
+    if ((+st?.stock_actuel || 0) < (+quantite || 0) - 0.0005)
+      return { error:{ message:`stock insuffisant — ${st?.designation || article.designation || 'article'} : ${nbFr(+st?.stock_actuel || 0)} ${st?.unite || ''} disponible(s) pour ${nbFr(+quantite || 0)}` } }
+  }
   const q = Math.round((+quantite || 0) * 1000) / 1000, pu = Math.round((+prix || 0) * 100) / 100
   if (!(q > 0)) return {}
   const prefixe = `${type === 'sortie' ? 'BS' : 'BE'}-${String(date).replace(/-/g, '')}-`
