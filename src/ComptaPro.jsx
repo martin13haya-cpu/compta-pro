@@ -5222,8 +5222,9 @@ async function poserCodeCategorie(id, companyId, f, { ancien=null, existants=nul
   const ch = choisirCodeLibre(r.code, r.ident, pris)
   if (ch.doublon) return { statut:'conflit', code:r.code, doublon:true, avec:ch.avec?.label }
   if (ch.epuise) return { statut:'conflit', code:r.code }
-  const { error } = await supabase.from('compta_fournisseurs').update({ code_trace:ch.code }).eq('id', id)
-  if (error) return { statut:'erreur', message:error.message, code:ch.code }
+  const w = await ecrireCodeTraceUnique(id, ch.code, r.code)
+  if (w.error) return { statut:'erreur', message:w.error.message, code:w.code }
+  if (w.code !== ch.code) { ch.code = w.code; ch.suffixe = true }
   if (existants) existants.set(ch.code, { cip:r.ident, label:labelTiers(f) })
   if (ancien) { try { await majRegistresTracaCodes(companyId, new Map([[ancien, ch.code]])) } catch {} }
   return { statut:'pose', code:ch.code, suffixe:!!ch.suffixe, avec:ch.avec?.label }
@@ -5245,6 +5246,24 @@ function choisirCodeLibre(base, cip, pris) {
   return { epuise:true }
 }
 const labelTiers = x => [x?.nom, x?.prenom].filter(Boolean).join(' ') || x?.nom_societe || ''
+// Écrit le code de traçabilité d'une fiche. L'index ux_fournisseurs_code_trace est unique sur
+// TOUTE la base (toutes sociétés, fiches archivées comprises) : si le code est déjà pris
+// ailleurs, on prend la lettre suivante (base+B, base+C…) au lieu d'échouer.
+async function ecrireCodeTraceUnique(id, code, base) {
+  const ecrire = c => supabase.from('compta_fournisseurs').update({ code_trace:c }).eq('id', id)
+  const dup = e => /duplicate|unique|23505/i.test(e?.message || '') || e?.code === '23505'
+  let { error } = await ecrire(code)
+  if (!error || !dup(error)) return { error, code }
+  const b = base || code
+  for (const l of LETTRES_SUFFIXE) {
+    const c = b + l
+    if (c === code) continue
+    ;({ error } = await ecrire(c))
+    if (!error) return { code:c, suffixe:true }
+    if (!dup(error)) return { error, code:c }
+  }
+  return { error, code }
+}
 // Pose (ou retire) le code producteur d'une fiche fournisseur selon la règle.
 //  - personne morale / fournisseur non producteur : { statut:'ignore' } (rien n'est fait)
 //  - pas de CIP à 10 chiffres : pas de code producteur (l'ancien code est retiré)
@@ -5273,8 +5292,9 @@ async function poserCodeProducteur(id, companyId, f, { ancien=null, existants=nu
   const ch = choisirCodeLibre(r.code, cip, pris)
   if (ch.doublon) return { statut:'conflit', code:r.code, doublon:true, avec:ch.avec?.label }
   if (ch.epuise) return { statut:'conflit', code:r.code }
-  const { error } = await supabase.from('compta_fournisseurs').update({ code_trace:ch.code }).eq('id', id)
-  if (error) return { statut:'erreur', message:error.message, code:ch.code }
+  const w = await ecrireCodeTraceUnique(id, ch.code, r.code)
+  if (w.error) return { statut:'erreur', message:w.error.message, code:w.code }
+  if (w.code !== ch.code) { ch.code = w.code; ch.suffixe = true }
   if (existants) existants.set(ch.code, { cip, label:labelTiers(f) })
   if (ancien) { try { await majRegistresTracaCodes(companyId, new Map([[ancien, ch.code]])) } catch {} }
   return { statut:'pose', code:ch.code, suffixe:!!ch.suffixe, avec:ch.avec?.label }
@@ -6785,9 +6805,10 @@ function TiersPage({ table, title, titleSingle, icon, companies, companyId, toas
     }
     for (let i = 0; i < aGenerer.length; i += 15) {
       await Promise.all(aGenerer.slice(i, i+15).map(async ({ p, ancien, nouveau }) => {
-        const { error } = await supabase.from('compta_fournisseurs').update({ code_trace:nouveau }).eq('id', p.id)
+        const base = codeProducteurParRegle(p).code || nouveau
+        const { error, code } = await ecrireCodeTraceUnique(p.id, nouveau, base)
         if (error) echecs.push(`${displayName(p)} : ${error.message}`)
-        else { ok++; if (ancien) changes.set(ancien, nouveau) }
+        else { ok++; if (ancien) changes.set(ancien, code) }
       }))
     }
     if (changes.size) { try { await majRegistresTracaCodes(companyId || companies[0]?.id, changes) } catch {} }
