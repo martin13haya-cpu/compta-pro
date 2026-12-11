@@ -6758,6 +6758,37 @@ function TiersPage({ table, title, titleSingle, icon, companies, companyId, toas
   const [codesModal, setCodesModal] = useState(false)
   const [codesPlan, setCodesPlan] = useState(null)
   const [codesBusy, setCodesBusy] = useState(false)
+  // ── Fiches archivées (supprimées) : consultation, restauration, libération du code ──
+  const [archModal, setArchModal] = useState(false)
+  const [archListe, setArchListe] = useState(null)
+  const [archRech, setArchRech] = useState('')
+  const [archPorteurs, setArchPorteurs] = useState(null)   // fiches (toutes sociétés visibles) portant le code cherché
+  const ouvrirArchives = async () => {
+    setArchModal(true); setArchListe(null); setArchRech(''); setArchPorteurs(null)
+    const uid = (await supabase.auth.getUser()).data?.user?.id
+    const { data, error } = await fetchAllRows(() => { let q = supabase.from('compta_fournisseurs').select('id,type,nom,prenom,nom_societe,code_trace,cip,ifu,commune,village,categorie,created_at').eq('actif', false).order('id')
+      return companyId ? q.eq('company_id', companyId) : q.eq('user_id', uid) })
+    if (error) { toast.error(error.message); setArchListe([]); return }
+    setArchListe(data || [])
+  }
+  const chercherPorteursCode = async code => {
+    const c = String(code || '').trim().toUpperCase()
+    if (c.length < 4) { setArchPorteurs(null); return }
+    const { data } = await supabase.from('compta_fournisseurs').select('id,type,nom,prenom,nom_societe,code_trace,cip,actif,commune,compta_companies(raison_sociale)').ilike('code_trace', c + '%').limit(50)
+    setArchPorteurs(data || [])
+  }
+  const restaurerArchive = async f => {
+    if (!confirm(`Restaurer la fiche de ${displayName(f) || 'ce fournisseur'} ?\n\nElle réapparaîtra dans la liste des fournisseurs. Son compte de tiers sera recréé par « Générer les comptes manquants » (Plan comptable).`)) return
+    const { error } = await supabase.from('compta_fournisseurs').update({ actif:true }).eq('id', f.id)
+    if (error) return toast.error(error.message)
+    toast.success(`Fiche de ${displayName(f)} restaurée.`); setArchListe(l => (l || []).filter(x => x.id !== f.id)); load()
+  }
+  const libererCodeArchive = async f => {
+    if (!confirm(`Retirer le code ${f.code_trace} de la fiche archivée de ${displayName(f) || 'ce fournisseur'} ?\n\nLe code redeviendra disponible pour un autre producteur.`)) return
+    const { error } = await supabase.from('compta_fournisseurs').update({ code_trace:null }).eq('id', f.id)
+    if (error) return toast.error(error.message)
+    toast.success(`Code ${f.code_trace} libéré.`); setArchListe(l => (l || []).map(x => x.id === f.id ? { ...x, code_trace:null } : x))
+  }
 
   const calculerPlanCodes = () => {
     const producteurs = items.filter(i => i.type!=='morale' && estProducteur(i))
@@ -7316,6 +7347,7 @@ function TiersPage({ table, title, titleSingle, icon, companies, companyId, toas
               isFourn && items.length>0 && { couleur:'#0f766e', label:'🏷️ Codes producteurs (PDF)', onClick:exportCodesPdf },
               isFourn && items.length>0 && { couleur:'#0f766e', label:'🏷️ Codes producteurs (Excel)', onClick:exportCodesExcel },
               !readOnly && isFourn && items.length>0 && { couleur:'#0f766e', label:'🔢 Générer les codes', onClick:()=>choisirCat('Générer les codes', 'codes', true) },
+              isFourn && { couleur:'#64748b', label:'🗂️ Fiches archivées (supprimées)', onClick:ouvrirArchives },
               isFourn && items.length>0 && { couleur:'#0369a1', label:`📄 Toutes les PV de réception (${filtered.filter(i=>i.type!=='morale').length})`, onClick:printPvReceptionTout },
               isFourn && items.length>0 && null,
               isFourn && items.length>0 && { couleur:'#ea580c', label:'👷 Liste des ouvriers (PDF)', onClick:printListeOuvriers },
@@ -7835,6 +7867,44 @@ function TiersPage({ table, title, titleSingle, icon, companies, companyId, toas
         <Row><Btn onClick={()=>setColModalOpen(false)}>Fermer</Btn></Row>
       </Modal>
 
+      <Modal open={archModal} onClose={()=>setArchModal(false)} title="🗂️ Fiches archivées (supprimées)" size="lg">
+        <div style={{fontSize:12.5,color:'#475569',marginBottom:10,lineHeight:1.5}}>
+          Fiches supprimées de la société : elles n'apparaissent plus dans la liste mais gardent leur code de traçabilité, qui reste réservé.
+          Tapez un <strong>nom, un CIP ou un code</strong> (ex. KOU-PK_5626) : pour un code, toutes les fiches qui le portent sont aussi cherchées, actives ou archivées.
+        </div>
+        <input value={archRech} onChange={e=>{ setArchRech(e.target.value); chercherPorteursCode(e.target.value) }} placeholder="🔍 Nom, CIP ou code…" autoFocus
+          style={{padding:'8px 12px',borderRadius:8,border:'1px solid #d1d5db',fontSize:13,width:'100%',boxSizing:'border-box',marginBottom:10}} />
+        {archPorteurs && archPorteurs.length > 0 && (
+          <div style={{background:'#fff7ed',border:'1px solid #fed7aa',borderRadius:8,padding:'8px 12px',marginBottom:10,fontSize:12.5}}>
+            <strong>Fiches portant ce code :</strong>
+            {archPorteurs.map(x => <div key={x.id}>• <strong>{x.code_trace}</strong> — {displayName(x) || '—'} {x.cip ? `(CIP ${x.cip})` : ''} — {x.actif === false ? <span style={{color:'#b91c1c'}}>archivée</span> : <span style={{color:'#15803d'}}>active</span>}{x.commune ? ` — ${x.commune}` : ''} — {x.compta_companies?.raison_sociale || 'autre société'}</div>)}
+          </div>
+        )}
+        {!archListe ? <div style={{padding:16,color:'#94a3b8'}}>Chargement…</div> : (() => {
+          const q = toUpperNoAccent(archRech).trim()
+          const vis = archListe.filter(x => !q || toUpperNoAccent(`${displayName(x)} ${x.code_trace || ''} ${x.cip || ''} ${x.ifu || ''} ${x.commune || ''}`).includes(q))
+          return vis.length === 0 ? <div style={{padding:16,color:'#94a3b8',fontSize:13}}>{archListe.length ? 'Aucune fiche archivée ne correspond.' : 'Aucune fiche archivée dans cette société.'}</div> : (
+            <div style={{maxHeight:420,overflowY:'auto',border:'1px solid #e2e8f0',borderRadius:8}}>
+              <table style={{width:'100%',borderCollapse:'collapse',fontSize:12.5}}>
+                <thead><tr style={{background:'#f8fafc',textAlign:'left'}}><th style={{padding:'6px 8px'}}>Nom</th><th style={{padding:'6px 8px'}}>Code</th><th style={{padding:'6px 8px'}}>CIP</th><th style={{padding:'6px 8px'}}>Commune</th><th style={{padding:'6px 8px'}}></th></tr></thead>
+                <tbody>{vis.map(x => (
+                  <tr key={x.id} style={{borderTop:'1px solid #f1f5f9'}}>
+                    <td style={{padding:'6px 8px',fontWeight:600}}>{displayName(x) || '—'}</td>
+                    <td style={{padding:'6px 8px',fontFamily:'monospace'}}>{x.code_trace || '—'}</td>
+                    <td style={{padding:'6px 8px'}}>{x.cip || x.ifu || '—'}</td>
+                    <td style={{padding:'6px 8px'}}>{x.commune || '—'}</td>
+                    <td style={{padding:'6px 8px',whiteSpace:'nowrap',textAlign:'right'}}>
+                      {!readOnly && <>
+                        <button onClick={()=>restaurerArchive(x)} style={{fontSize:11.5,padding:'3px 8px',borderRadius:6,border:'1px solid #86efac',background:'#f0fdf4',color:'#15803d',cursor:'pointer',marginRight:6}}>♻️ Restaurer</button>
+                        {x.code_trace && <button onClick={()=>libererCodeArchive(x)} style={{fontSize:11.5,padding:'3px 8px',borderRadius:6,border:'1px solid #fca5a5',background:'#fef2f2',color:'#b91c1c',cursor:'pointer'}}>Libérer le code</button>}
+                      </>}
+                    </td>
+                  </tr>))}</tbody>
+              </table>
+            </div>)
+        })()}
+        <div style={{fontSize:11.5,color:'#64748b',marginTop:8}}>{archListe ? `${archListe.length} fiche(s) archivée(s)` : ''}</div>
+      </Modal>
       <Modal open={codesModal} onClose={()=>!codesBusy && setCodesModal(false)} title="Générer les codes producteurs" size="lg">
         {codesPlan && (
           <div>
